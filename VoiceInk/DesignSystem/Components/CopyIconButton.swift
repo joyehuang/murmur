@@ -1,0 +1,38 @@
+import SwiftUI
+
+struct CopyIconButton: View {
+    let textToCopy: String
+    var accessibilityLabel: LocalizedStringResource = "Copy"
+    @State private var copied = false
+
+    var body: some View {
+        Button(action: copy) {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.callout.weight(.semibold))
+                .foregroundColor(copied ? AppTheme.Status.positive : AppTheme.Text.secondary)
+                .frame(width: 28, height: 28)
+                .modifier(GlassCircleBackground(isActive: false))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(accessibilityLabel)
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private func copy() {
+        let _ = ClipboardManager.copyToClipboard(textToCopy)
+        CopyFeedback.flash($copied, showing: .default, hiding: .default)
+    }
+}
+
+enum CopyFeedback {
+    static let duration: TimeInterval = 1.5
+
+    @MainActor
+    static func flash(_ isShowing: Binding<Bool>, showing: Animation? = nil, hiding: Animation? = nil) {
+        withAnimation(showing) { isShowing.wrappedValue = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+            withAnimation(hiding) { isShowing.wrappedValue = false }
+        }
+    }
+}

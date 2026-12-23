@@ -1,0 +1,157 @@
+import SwiftUI
+
+struct TranscriptionModelDownloadCard: View {
+    let model: FluidAudioModel
+    let isDownloaded: Bool
+    let isDownloading: Bool
+    let status: FluidAudioDownloadStatus?
+    let onDownload: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            header
+            modelMetadata
+
+            if let status {
+                progressPanel(status)
+            }
+        }
+        .padding(20)
+        .background(AppGroupedCardBackground())
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                modelLogo
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(model.displayName)
+                            .font(.title2.weight(.semibold))
+                            .foregroundColor(AppTheme.Text.primary)
+
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(AppTheme.Accent.primary)
+                            .help("Recommended")
+                            .accessibilityLabel(Text("Recommended"))
+                    }
+
+                    Text("Fast multilingual transcription that runs locally on Mac.")
+                        .font(.callout)
+                        .foregroundColor(AppTheme.Text.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.92)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
+
+            statusControl
+        }
+    }
+
+    @ViewBuilder
+    private var statusControl: some View {
+        if isDownloading {
+            downloadButton
+                .fixedSize()
+        } else if isDownloaded {
+            statusBadge
+                .fixedSize()
+        } else {
+            downloadButton
+                .fixedSize()
+        }
+    }
+
+    private var modelLogo: some View {
+        Image("nvidia-logo")
+            .resizable()
+            .scaledToFit()
+            .frame(width: 34, height: 28)
+            .frame(width: 38, height: 38)
+            .accessibilityLabel(Text(verbatim: "NVIDIA"))
+    }
+
+    private var modelMetadata: some View {
+        HStack(spacing: 6) {
+            metadataPill(model.size)
+            localizedMetadataPill("25+ languages")
+            localizedMetadataPill("Local")
+        }
+    }
+
+    private func metadataPill(_ text: String) -> some View {
+        Text(text)
+            .font(.subheadline.weight(.medium))
+            .foregroundColor(AppTheme.Text.secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(AppTheme.Surface.subtle))
+    }
+
+    private func localizedMetadataPill(_ text: LocalizedStringKey) -> some View {
+        Text(text)
+            .font(.subheadline.weight(.medium))
+            .foregroundColor(AppTheme.Text.secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(AppTheme.Surface.subtle))
+    }
+
+    private func progressPanel(_ status: FluidAudioDownloadStatus) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(status.message)
+                    .lineLimit(1)
+
+                if status.isIndeterminate {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.65)
+                }
+
+                Spacer()
+
+                Text(status.fractionCompleted, format: .percent.precision(.fractionLength(0)))
+                    .fontDesign(.monospaced)
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundColor(AppTheme.Text.secondary)
+
+            ProgressView(value: status.fractionCompleted)
+                .progressViewStyle(.linear)
+        }
+    }
+
+    private var downloadButton: some View {
+        Button(action: isDownloading ? onCancel : onDownload) {
+            Label(downloadButtonTitle, systemImage: isDownloading ? "xmark" : "arrow.down")
+        }
+        .glassButton(prominent: !isDownloading, .regular)
+    }
+
+    private var statusBadge: some View {
+        HStack(spacing: 6) {
+            OnboardingDoneMark(size: 20)
+            Text("Downloaded")
+                .font(.callout.weight(.semibold))
+                .foregroundColor(AppTheme.Text.primary)
+        }
+    }
+
+    private var downloadButtonTitle: LocalizedStringKey {
+        if isDownloading {
+            return "Cancel"
+        }
+
+        if status != nil {
+            return "Resume Download"
+        }
+
+        return "Download Model"
+    }
+}

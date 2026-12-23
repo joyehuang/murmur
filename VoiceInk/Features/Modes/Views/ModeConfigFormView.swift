@@ -1,0 +1,712 @@
+import SwiftUI
+
+struct ModeConfigFormView: View {
+    let mode: ConfigurationMode
+    let modeManager: ModeManager
+    @Binding var draft: ModeConfigDraft
+    @Binding var validationErrors: [ModeValidationError]
+    @Binding var showValidationAlert: Bool
+    let onDismiss: () -> Void
+    let onSave: () -> Void
+    let onDelete: () -> ModeRemovalResult
+    let openPromptEditor: (PromptEditorView.Mode) -> Void
+
+    @EnvironmentObject private var aiService: AIService
+    @EnvironmentObject private var modeWarmupStore: ModeFormWarmupStore
+    @FocusState private var isNameFieldFocused: Bool
+
+    @State private var isShowingIconPicker = false
+    @State private var isShowingDeleteConfirmation = false
+    @State private var isShowingDefaultModeDeleteAlert = false
+
+    private var isDeletingDefaultMode: Bool {
+        modeManager.getConfiguration(with: draft.id)?.isDefault == true
+    }
+
+    private var effectiveModelName: String? {
+        draft.selectedTranscriptionModelName
+    }
+
+    private var warmupSnapshot: ModeFormWarmupSnapshot {
+        modeWarmupStore.snapshot
+    }
+
+    private var selectedTranscriptionModel: (any TranscriptionModel)? {
+        warmupSnapshot.transcriptionModel(named: effectiveModelName)
+    }
+
+    private var selectedPrompt: CustomPrompt? {
+        guard let selectedPromptId = draft.selectedPromptId else { return nil }
+        return warmupSnapshot.prompts.first { $0.id == selectedPromptId }
+    }
+
+    private var aiProviderOptions: [AIProvider] {
+        warmupSnapshot.connectedAIProviders
+    }
+
+    private var configuredSelectedAIProvider: AIProvider? {
+        let selectedProvider: AIProvider?
+        if let providerName = draft.selectedAIProvider {
+            selectedProvider = AIProvider(rawValue: providerName)
+        } else {
+            selectedProvider = aiProviderOptions.first
+        }
+
+        guard let selectedProvider,
+            selectedProvider.supportsEnhancement,
+            aiProviderOptions.contains(selectedProvider)
+        else { return nil }
+
+        return selectedProvider
+    }
+
+    var body: some View {
+        QuickPanelScaffold {
+            formContent
+        } header: {
+            header
+        } footer: {
+            footer
+        }
+        .onAppear {
+            applyVoiceInkRefineRulesIfNeeded()
+            applyOutputRules()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                isNameFieldFocused = true
+            }
+        }
+        .onChange(of: draft.isAIEnhancementEnabled) { _, _ in
+            applyOutputRules()
+        }
+        .onChange(of: draft.selectedPromptId) { _, _ in
+            applyOutputRules()
+        }
+        .onChange(of: draft.selectedAIProvider) { _, _ in
+            applyOutputRules()
+        }
+        .onChange(of: draft.selectedAIModel) { _, _ in
+            applyOutputRules()
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Button {
+                isShowingIconPicker.toggle()
+            } label: {
+                ModeIconView(icon: draft.icon, size: draft.icon.kind == .emoji ? 22 : 18)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        AppCardBackground(isSelected: false, cornerRadius: AppTheme.Radius.large)
+                    )
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $isShowingIconPicker, arrowEdge: .bottom) {
+                ModeIconPickerView(
+                    selectedIcon: $draft.icon,
+                    isPresented: $isShowingIconPicker
+                )
+            }
+
+            TextField("Mode name", text: $draft.name)
+                .textFieldStyle(.plain)
+                .font(.title3.weight(.semibold))
+                .focused($isNameFieldFocused)
+
+            Spacer()
+
+            GlassCloseButton(action: onDismiss)
+        }
+        .padding(.horizontal, 20)
+        .frame(height: QuickPanelMetrics.headerHeight)
+    }
+
+    private var formContent: some View {
+        SettingsPanelContent(topInset: 76, bottomInset: 66) {
+            ModeTriggerSection(
+                appConfigs: $draft.appConfigs,
+                websiteConfigs: $draft.websiteConfigs,
+                triggerGroups: $draft.triggerGroups,
+                triggerWords: $draft.triggerWords,
+                modeId: draft.id,
+                cleanURL: modeManager.cleanURL
+            )
+            transcriptionSection
+            aiEnhancementSection
+            advancedSection
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .confirmationDialog(
+            "Delete Mode?",
+            isPresented: $isShowingDeleteConfirmation,
+            titleVisibility: .visible
+        ) {
+            if case .edit = mode {
+                Button("Delete", role: .destructive) {
+                    if case .blockedDefault = onDelete() {
+                        isShowingDefaultModeDeleteAlert = true
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(
+                String(
+                    format: String(localized: "Are you sure you want to delete '%@'? This action cannot be undone."),
+                    modeManager.getConfiguration(with: draft.id)?.name ?? draft.name))
+        }
+        .alert(
+            "Default Mode Can’t Be Deleted",
+            isPresented: $isShowingDefaultModeDeleteAlert,
+            actions: {
+                Button("OK", role: .cancel) {}
+            },
+            message: {
+                Text(
+                    String(
+                        format: String(
+                            localized: "'%@' is the default mode. Set another mode as default before deleting it."
+                        ),
+                        draft.name
+                    )
+                )
+            }
+        )
+        .modeValidationAlert(errors: validationErrors, isPresented: $showValidationAlert)
+    }
+
+    private var transcriptionSection: some View {
+        SettingsSection("Transcription") {
+            if warmupSnapshot.usableTranscriptionModels.isEmpty {
+                Text(
+                    "No transcription models available. Please connect to a cloud service or download a local model in the AI Models tab."
+                )
+                .foregroundColor(AppTheme.Text.secondary)
+            } else {
+                let models = warmupSnapshot.usableTranscriptionModels
+                let options = (0...3).flatMap { rank in
+                    models.filter { Self.pickerGroupRank($0.provider) == rank }
+                }
+                let model = { (key: String) in options.first { $0.selectionKey == key } }
+
+                SettingsPicker(
+                    "Model",
+                    selection: Binding(
+                        get: { selectedTranscriptionModel?.selectionKey ?? "" },
+                        set: { draft.selectedTranscriptionModelName = $0 }
+                    ),
+                    options: options.map { $0.selectionKey },
+                    title: { model($0)?.displayName ?? $0 },
+                    section: { model($0).map { Self.pickerSection($0.provider) } }
+                )
+                .onChange(of: draft.selectedTranscriptionModelName) { _, newModelName in
+                    if let modelName = newModelName,
+                        let model = warmupSnapshot.transcriptionModel(named: modelName)
+                    {
+                        draft.isRealtimeTranscriptionEnabled = TranscriptionRealtimeSupport.isAvailable(for: model)
+                        draft.useCompatibleLanguage(for: model)
+                    }
+                }
+
+                realtimeToggle
+            }
+
+            languagePicker
+
+            zoomTextPolishingRow
+
+            ExpandableSettingsRow(
+                title: "Transcription Formatting",
+                isExpanded: $draft.isTranscriptionFormattingExpanded
+            ) {
+                Toggle(isOn: $draft.isTextFormattingEnabled) {
+                    HStack(spacing: 4) {
+                        Text("Paragraph breaks")
+                        InfoTip("Apply intelligent text formatting to break large block of text into paragraphs.")
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var zoomTextPolishingRow: some View {
+        if let model = selectedTranscriptionModel,
+            model.name == ZoomScribeProvider.proModelName
+        {
+            let isEnglish = effectiveLanguage(for: model) == "en"
+            let polishingBinding = Binding<Bool>(
+                get: { draft.zoomTextPolishingEnabled && isEnglish },
+                set: { draft.zoomTextPolishingEnabled = $0 }
+            )
+
+            Toggle("Zoom Polishing", isOn: polishingBinding)
+                .disabled(!isEnglish)
+
+            Text("Zoom's built-in polishing for Zoom Scribe transcripts, provided by Zoom AI Services. Add-on feature: Zoom may charge extra. See zoom.ai for details. English only.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if !isEnglish {
+                Text("Requires English. Set Language to English to use Zoom Polishing.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var realtimeToggle: some View {
+        if let model = selectedTranscriptionModel,
+            TranscriptionRealtimeSupport.isAvailable(for: model)
+        {
+            Toggle("Real-time", isOn: $draft.isRealtimeTranscriptionEnabled)
+                .disabled(TranscriptionRealtimeSupport.isRequired(for: model))
+                .onAppear {
+                    if TranscriptionRealtimeSupport.isRequired(for: model) {
+                        draft.isRealtimeTranscriptionEnabled = true
+                    }
+                }
+                .onChange(of: draft.isRealtimeTranscriptionEnabled) { _, _ in
+                    draft.useCompatibleLanguage(for: model)
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var languagePicker: some View {
+        if let selectedModel = effectiveModelName,
+            let modelInfo = warmupSnapshot.transcriptionModel(named: selectedModel),
+            modelInfo.supportedLanguages.count > 1
+        {
+            let languageBinding = Binding<String?>(
+                get: { effectiveLanguage(for: modelInfo) },
+                set: { draft.selectedLanguage = $0 }
+            )
+
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    Text("Language")
+                }
+
+                Spacer(minLength: 12)
+
+                if modelInfo.provider == .nativeApple {
+                    NativeAppleLanguageAssetControl(
+                        localeIdentifier: effectiveLanguage(for: modelInfo),
+                        isVisible: true,
+                        startsDownloadAutomatically: true
+                    )
+                    .layoutPriority(1)
+                    .frame(width: 28, height: 24)
+                }
+
+                let languages = availableLanguages(for: modelInfo)
+                SettingsMenuPicker(
+                    selection: languageBinding,
+                    options: languages.sorted(by: {
+                        if $0.key == "auto" { return true }
+                        if $1.key == "auto" { return false }
+                        return $0.value < $1.value
+                    }).map { Optional($0.key) },
+                    title: { $0.flatMap { languages[$0] } ?? "" }
+                )
+            }
+            .onAppear {
+                draft.selectedLanguage = effectiveLanguage(for: modelInfo)
+            }
+        } else if let selectedModel = effectiveModelName,
+            let modelInfo = warmupSnapshot.transcriptionModel(named: selectedModel)
+        {
+            EmptyView()
+                .onAppear {
+                    draft.selectedLanguage = effectiveLanguage(for: modelInfo)
+                }
+        }
+    }
+
+    private var aiEnhancementSection: some View {
+        SettingsSection {
+            Toggle("AI Enhancement", isOn: $draft.isAIEnhancementEnabled)
+                .onChange(of: draft.isAIEnhancementEnabled) { _, newValue in
+                    if newValue {
+                        if configuredSelectedAIProvider == nil {
+                            draft.selectedAIProvider = aiProviderOptions.first?.rawValue
+                            draft.selectedAIModel = nil
+                        }
+                        if draft.selectedAIModel == nil,
+                            let provider = configuredSelectedAIProvider,
+                            provider != .localCLI
+                        {
+                            draft.selectedAIModel = warmupSnapshot.selectedModel(for: provider)
+                        }
+                        if configuredSelectedAIProvider != .voiceInkRefine,
+                            draft.selectedPromptId == nil
+                        {
+                            draft.selectedPromptId = warmupSnapshot.firstPromptId
+                        }
+                        if configuredSelectedAIProvider == .ollama {
+                            aiService.refreshOllamaAvailabilityInBackground()
+                        }
+                    }
+                }
+
+            let providerBinding = Binding<AIProvider>(
+                get: {
+                    configuredSelectedAIProvider ?? aiProviderOptions.first ?? .gemini
+                },
+                set: { newValue in
+                    draft.selectedAIProvider = newValue.rawValue
+                    draft.selectedAIModel = nil
+                }
+            )
+
+            if draft.isAIEnhancementEnabled {
+                let providerOptions = aiProviderOptions
+
+                if providerOptions.isEmpty {
+                    LabeledContent("AI Provider") {
+                        Text("No providers connected")
+                            .foregroundColor(AppTheme.Text.secondary)
+                            .italic()
+                    }
+                } else {
+                    SettingsPicker(
+                        "AI Provider", selection: providerBinding, options: providerOptions, title: { $0.rawValue })
+                    .onChange(of: draft.selectedAIProvider) { _, newValue in
+                        if let provider = newValue.flatMap({ AIProvider(rawValue: $0) }) {
+                            switch provider {
+                            case .localCLI:
+                                draft.selectedAIModel = nil
+                            case .voiceInkRefine:
+                                applyVoiceInkRefineRules()
+                            case .ollama:
+                                if draft.selectedAIModel == nil || draft.selectedAIModel?.isEmpty == true {
+                                    draft.selectedAIModel = warmupSnapshot.selectedModel(for: provider)
+                                }
+                                aiService.refreshOllamaAvailabilityInBackground()
+                            default:
+                                draft.selectedAIModel = warmupSnapshot.selectedModel(for: provider)
+                            }
+
+                            if provider != .voiceInkRefine,
+                                draft.selectedPromptId == nil
+                            {
+                                draft.selectedPromptId = warmupSnapshot.firstPromptId
+                            }
+                        }
+                    }
+                }
+
+                if let provider = configuredSelectedAIProvider {
+                    aiModelPicker(for: provider)
+                    if provider != .voiceInkRefine {
+                        promptPicker
+                    }
+                }
+            }
+        } header: {
+            HStack(spacing: 4) {
+                Text("AI Enhancement")
+                InfoTip(
+                    "Choose the AI provider, model, and prompt that rewrite your transcript in this mode.",
+                    learnMoreURL: DocsLink.modeAIEnhancement
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func aiModelPicker(for provider: AIProvider) -> some View {
+        if provider == .localCLI {
+            LabeledContent("AI Model") {
+                Text("Default")
+                    .foregroundColor(AppTheme.Text.secondary)
+            }
+            .onAppear {
+                draft.selectedAIModel = nil
+            }
+        } else if provider == .voiceInkRefine {
+            let models = VoiceInkRefineService.availableModelNames
+            Group {
+                if models.count > 1 {
+                    SettingsPicker(
+                        "AI Model",
+                        selection: Binding(
+                            get: { VoiceInkRefineService.resolvedModelName(draft.selectedAIModel) },
+                            set: { draft.selectedAIModel = $0 }
+                        ),
+                        options: models,
+                        title: { $0 }
+                    )
+                } else {
+                    LabeledContent("AI Model") {
+                        Text(verbatim: VoiceInkRefineService.resolvedModelName(draft.selectedAIModel))
+                            .foregroundColor(AppTheme.Text.secondary)
+                    }
+                }
+            }
+            .onAppear {
+                applyVoiceInkRefineRules()
+            }
+        } else {
+            let models = aiModelOptions(for: provider)
+            if models.isEmpty {
+                LabeledContent("AI Model") {
+                    Text(
+                        provider == .openRouter
+                            ? LocalizedStringKey("No models loaded") : LocalizedStringKey("No models available")
+                    )
+                    .foregroundColor(AppTheme.Text.secondary)
+                    .italic()
+                }
+            } else {
+                let modelBinding = Binding<String>(
+                    get: {
+                        if let model = draft.selectedAIModel, !model.isEmpty { return model }
+                        return warmupSnapshot.selectedModel(for: provider)
+                    },
+                    set: { newModelValue in
+                        draft.selectedAIModel = newModelValue
+                    }
+                )
+
+                if provider.supportsCustomModelID {
+                    EnhancementModelPicker(
+                        title: "AI Model",
+                        provider: provider,
+                        models: models,
+                        savedCustomModelID: aiService.customModelID(for: provider),
+                        draftModel: modelBinding
+                    )
+                } else {
+                    SettingsPicker("AI Model", selection: modelBinding, options: models, title: { $0 })
+                }
+
+                if provider == .openRouter {
+                    Button("Refresh Models") {
+                        Task { await aiService.fetchOpenRouterModels() }
+                    }
+                    .help("Refresh models")
+                }
+            }
+        }
+    }
+
+    private func aiModelOptions(for provider: AIProvider) -> [String] {
+        var models = warmupSnapshot.availableModels(for: provider)
+
+        if let selectedModel = draft.selectedAIModel,
+            !selectedModel.isEmpty,
+            !models.contains(selectedModel),
+            !provider.supportsCustomModelID
+        {
+            models.insert(selectedModel, at: 0)
+        }
+
+        return models
+    }
+
+    private var promptPicker: some View {
+        LabeledContent("Prompt") {
+            if warmupSnapshot.prompts.isEmpty {
+                Button("New Prompt…") {
+                    openPromptEditor(.add)
+                }
+                .glassSecondaryButton(.small)
+            } else {
+                HStack(spacing: 8) {
+                    let prompts = warmupSnapshot.prompts
+                    SettingsMenuPicker(
+                        selection: $draft.selectedPromptId,
+                        options: prompts.map { Optional($0.id) },
+                        title: { id in prompts.first { $0.id == id }?.title ?? "" },
+                        actions: [
+                            SettingsMenuAction(title: String(localized: "New Prompt…")) {
+                                openPromptEditor(.add)
+                            }
+                        ]
+                    )
+
+                    if let selectedPrompt {
+                        Button("Edit") {
+                            openPromptEditor(.edit(selectedPrompt))
+                        }
+                        .glassSecondaryButton(.small)
+                        .help("Edit this prompt and its context")
+                    }
+                }
+            }
+        }
+    }
+
+    private var outputChoices: [ModeOutputMode] {
+        ModeOutputMode.choices(canRespond: canRespond)
+    }
+
+    private var canRespond: Bool {
+        draft.isAIEnhancementEnabled
+            && selectedPrompt != nil
+            && configuredSelectedAIProvider != nil
+            && configuredSelectedAIProvider != .voiceInkRefine
+    }
+
+    private func applyOutputRules() {
+        draft.applyOutputRules(canRespond: canRespond)
+    }
+
+    private func applyVoiceInkRefineRulesIfNeeded() {
+        guard configuredSelectedAIProvider == .voiceInkRefine else { return }
+        applyVoiceInkRefineRules()
+    }
+
+    private func applyVoiceInkRefineRules() {
+        draft.selectedAIModel = VoiceInkRefineService.resolvedModelName(draft.selectedAIModel)
+        applyOutputRules()
+    }
+
+    private var advancedSection: some View {
+        SettingsSection("Advanced") {
+            SettingsPicker(
+                "Output",
+                selection: $draft.outputMode,
+                options: outputChoices,
+                title: { $0.displayName },
+                systemImage: { $0.iconName }
+            )
+            .onChange(of: draft.outputMode) { _, _ in
+                applyOutputRules()
+            }
+
+            if draft.outputMode != .respond {
+                Toggle(isOn: $draft.isDefault) {
+                    HStack(spacing: 6) {
+                        Text("Set as default")
+                        InfoTip("Default mode is used when no specific app or website matches are found.")
+                    }
+                }
+            }
+
+            if draft.outputMode == .paste {
+                SettingsPicker(
+                    selection: $draft.autoSendKey,
+                    options: FinishAndSendKey.allCases,
+                    title: { $0.displayName }
+                ) {
+                    HStack(spacing: 6) {
+                        Text("Auto Send")
+                        InfoTip(
+                            "Automatically presses a key combination after pasting text. Useful for chat applications or forms that use different send shortcuts."
+                        )
+                    }
+                }
+            }
+
+            if draft.outputMode == .customCommand {
+                customCommandControls
+            }
+        }
+    }
+
+    private var customCommandControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("Command")
+                InfoTip(
+                    LocalizedStringKey(
+                        "Runs locally with your user permissions. The final transcript is sent on stdin and exposed as VOICEINK_TRANSCRIPT."
+                    ),
+                    learnMoreURL: DocsLink.customCommands
+                )
+                Spacer()
+                Menu {
+                    ForEach(CustomCommandTemplate.allCases) { template in
+                        Button(template.displayName) {
+                            draft.customCommand = template.command
+                        }
+                    }
+                } label: {
+                    Label("Template", systemImage: "doc.on.doc")
+                }
+                .menuStyle(.button)
+                .glassSecondaryButton()
+            }
+
+            TextEditor(text: $draft.customCommand)
+                .font(.system(.callout, design: .monospaced))
+                .frame(minHeight: 96)
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .background(AppTheme.Surface.control)
+                .clipShape(RoundedRectangle(cornerRadius: AppTheme.Radius.small, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: AppTheme.Radius.small, style: .continuous)
+                        .stroke(AppTheme.Border.control.opacity(0.4), lineWidth: 1)
+                )
+
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            if case .edit = mode {
+                Button {
+                    if isDeletingDefaultMode {
+                        isShowingDefaultModeDeleteAlert = true
+                    } else {
+                        isShowingDeleteConfirmation = true
+                    }
+                } label: {
+                    Text("Delete")
+                        .fontWeight(.semibold)
+                        .padding(.horizontal, 4)
+                }
+                .glassPrimaryButton(.large)
+            }
+
+            Spacer()
+
+            Button(action: onSave) {
+                Text("Save")
+                    .fontWeight(.semibold)
+                    .padding(.horizontal, 4)
+            }
+            .glassPrimaryButton(.large)
+            .disabled(!draft.canSave)
+            .keyboardShortcut(.return, modifiers: .command)
+        }
+        .padding(.horizontal, 20)
+        .frame(height: QuickPanelMetrics.footerHeight)
+    }
+
+    private func availableLanguages(for model: any TranscriptionModel) -> [String: String] {
+        TranscriptionLanguageSupport.languages(for: model, realtimeEnabled: draft.isRealtimeTranscriptionEnabled)
+    }
+
+    private func effectiveLanguage(for model: any TranscriptionModel) -> String {
+        TranscriptionLanguageSupport.validLanguageOrFallback(
+            draft.selectedLanguage ?? UserDefaults.standard.string(forKey: "SelectedLanguage"),
+            for: model,
+            realtimeEnabled: draft.isRealtimeTranscriptionEnabled
+        )
+    }
+
+    // Model picker order: local, cloud providers, custom, then OpenRouter.
+    private static func pickerGroupRank(_ provider: ModelProvider) -> Int {
+        switch provider {
+        case .whisper, .fluidAudio, .transcribeCpp, .nativeApple: return 0
+        case .custom: return 2
+        case .openRouter: return 3
+        default: return 1
+        }
+    }
+
+    private static func pickerSection(_ provider: ModelProvider) -> String {
+        switch provider {
+        case .whisper, .fluidAudio, .transcribeCpp, .nativeApple: return String(localized: "Local")
+        case .custom: return String(localized: "Custom")
+        default: return provider.rawValue
+        }
+    }
+
+}
