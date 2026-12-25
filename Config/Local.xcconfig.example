@@ -1,0 +1,5 @@
+// Copy to Local.xcconfig and edit. Local.xcconfig is git-ignored.
+// macOS ties privacy permissions and saved settings to the bundle ID, so keep it stable once you use the app.
+MURMUR_BUNDLE_ID = com.example.murmur
+MURMUR_SUPPORT_FOLDER = Murmur
+DEVELOPMENT_TEAM = ABCDE12345

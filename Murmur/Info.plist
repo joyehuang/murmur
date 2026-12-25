@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>wav</string>
+				<string>mp3</string>
+				<string>m4a</string>
+				<string>aiff</string>
+				<string>mp4</string>
+				<string>mov</string>
+				<string>aac</string>
+				<string>flac</string>
+				<string>caf</string>
+			</array>
+			<key>CFBundleTypeName</key>
+			<string>Audio/Video File</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.audio</string>
+				<string>public.movie</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSUIElement</key>
+	<false/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Murmur needs to interact with your browser to detect the current website for applying website-specific configurations.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Murmur listens to what your Mac is playing only while you dictate, so music or videos from your speakers can be removed from your voice. Nothing is recorded or kept.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Murmur needs access to your microphone to record audio for transcription.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Murmur needs screen recording access to understand context from your screen for improved transcription accuracy.</string>
+	<key>MurmurDataFolder</key>
+	<string>$(MURMUR_BUNDLE_ID)</string>
+	<key>MurmurSupportFolder</key>
+	<string>$(MURMUR_SUPPORT_FOLDER)</string>
+</dict>
+</plist>

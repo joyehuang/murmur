@@ -1,0 +1,59 @@
+{
+  "terms": [
+    "Murmur",
+    "Murmurs",
+    "Claude",
+    "Claude Code",
+    "Codex",
+    "Cursor",
+    "GitHub",
+    "Cloudflare",
+    "Docker",
+    "Kubernetes",
+    "SQLite",
+    "FastAPI",
+    "SwiftUI",
+    "Xcode",
+    "TypeScript",
+    "Next.js",
+    "Whisper",
+    "Cohere Transcribe",
+    "DeepSeek",
+    "Gemini",
+    "Qwen",
+    "Opus 5.5",
+    "Sonnet 5.5",
+    "Haiku 5.5",
+    "LLM",
+    "MCP",
+    "RAG",
+    "macOS",
+    "iOS",
+    "VPS"
+  ],
+  "phonetic_fixes": {
+    "Mermur": "Murmur",
+    "Murmer": "Murmur",
+    "Mermurs": "Murmurs",
+    "Cloud Code": "Claude Code",
+    "Coherent Transcribe": "Cohere Transcribe",
+    "Quen": "Qwen",
+    "Opus 55": "Opus 5.5",
+    "Opus 五五": "Opus 5.5",
+    "Sonnet 55": "Sonnet 5.5",
+    "Haiku 55": "Haiku 5.5",
+    "街口文档": "接口文档"
+  },
+  "contextual_fixes": {
+    "Cloud": "Claude（AI 模型/写代码语境；聊云服务时保留）",
+    "VPN": "VPS（服务器/部署语境；聊网络代理时保留）"
+  },
+  "owner_only": {
+    "terms": [
+      "Alex Chen",
+      "alexchen.dev"
+    ],
+    "phonetic_fix_keys": [],
+    "contextual_fix_keys": []
+  }
+}

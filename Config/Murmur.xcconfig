@@ -1,0 +1,10 @@
+// Identity of the app. To use your own values, copy Local.xcconfig.example to Local.xcconfig (git-ignored).
+
+// The bundle ID also names the data folder in ~/Library/Application Support.
+MURMUR_BUNDLE_ID = dev.joyehuang.murmur
+// Folder in ~/Library/Application Support for custom sounds and, in `make local` builds, API keys.
+MURMUR_SUPPORT_FOLDER = Murmur
+// Your Apple Developer team. Not needed for `make local`.
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

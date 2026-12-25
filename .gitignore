@@ -103,3 +103,24 @@ Icon
 Network Trash Folder
 Temporary Items
 .apdisk
+
+# Private configuration (see the .example files)
+Config/Local.xcconfig
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.keychain-db
+
+# Server
+server/lexicon.json
+server/owner_profile.json
+server/.venv/
+__pycache__/
+*.pyc
+*.log
+*.sqlite
+*.sqlite-*
+*.bak
+.backup*/

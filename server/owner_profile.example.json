@@ -1,0 +1,55 @@
+{
+  "speaker_hint": "说话人 Alex Chen，域名 alexchen.dev/alexchen.app 及其子域名（后缀以原话为准，勿互换）；仅对应语境纠偏。",
+  "private_substrings": [
+    "alexchen",
+    "alex chen"
+  ],
+  "domains": {
+    "base": "alexchen",
+    "tlds": [
+      "dev",
+      "app"
+    ],
+    "display_name": "Alex",
+    "first_names": [
+      "alex",
+      "alec",
+      "aleks",
+      "elix"
+    ],
+    "first_name_pinyin": [
+      [
+        "ai",
+        "ya",
+        "a"
+      ],
+      [
+        "li",
+        "lei",
+        "le"
+      ]
+    ],
+    "surnames": [
+      "chen"
+    ],
+    "surname_mishearings": [
+      "chan",
+      "chin",
+      "shen"
+    ],
+    "surname_chars": "陈晨辰沉",
+    "digit_mishearings": [],
+    "everyday_homophones": [],
+    "name_cues": [],
+    "subdomains": [
+      "www",
+      "blog",
+      "api",
+      "docs"
+    ],
+    "subdomain_mishearings": {
+      "block": "blog",
+      "dogs": "docs"
+    }
+  }
+}

@@ -1,0 +1,93 @@
+import AppKit
+import SwiftUI
+import os
+
+@MainActor
+class NotchWindowManager {
+    private var windowController: NSWindowController?
+    private var panel: NotchRecorderPanel?
+
+    private weak var assistantSession: AssistantSession?
+    private let makeView: (NotchRecorderScreenMetrics) -> AnyView
+    private let logger = Logger(subsystem: "app.murmur", category: "NotchWindowManager")
+
+    init(
+        engine: MurmurEngine,
+        recorder: Recorder,
+        assistantSession: AssistantSession,
+        onRecordButtonTapped: @escaping () -> Void,
+        onCloseTapped: @escaping () -> Void,
+        onAssistantFollowUp: @escaping (String) -> Void
+    ) {
+        self.assistantSession = assistantSession
+        self.makeView = { screenMetrics in
+            AnyView(
+                NotchRecorderView(
+                    stateProvider: engine,
+                    recorder: recorder,
+                    assistantSession: assistantSession,
+                    screenMetrics: screenMetrics,
+                    onRecordButtonTapped: onRecordButtonTapped,
+                    onCloseTapped: onCloseTapped,
+                    onAssistantFollowUp: onAssistantFollowUp
+                )
+            )
+        }
+    }
+
+    /// Builds a fresh panel whenever one is not already on screen.
+    ///
+    /// The panel and its hosting view used to be created once and then reused for the whole
+    /// lifetime of the app, so a window that stopped rendering — after a sleep/wake cycle, a
+    /// display reconfiguration, or any other WindowServer hiccup — kept swallowing every later
+    /// `orderFrontRegardless()`, and only relaunching Murmur brought the recorder back.
+    /// A window in that state still reports `isVisible == true` with a sane frame, so there is
+    /// nothing reliable to test for from inside the process. Rebuilding unconditionally removes
+    /// the question: a stale window can never survive into a second dictation. The cost is one
+    /// NSPanel plus one hosting controller per dictation, which is noise next to starting audio
+    /// capture and a transcription session in the same code path.
+    @discardableResult
+    func show(on screen: NSScreen? = nil) -> Bool {
+        if panel == nil { initializeWindow(on: screen) }
+        guard let panel else { return false }
+        return panel.show(on: screen)
+    }
+
+    /// Tears the window down rather than just ordering it out, so `isVisible` is never used as a
+    /// liveness test and no panel is carried across dictations.
+    func hide() {
+        deinitializeWindow()
+    }
+
+    func destroyWindow() {
+        deinitializeWindow()
+    }
+
+    // Rebuilding gives the SwiftUI content a new identity, so view-local state inside it is
+    // reset — currently the assistant follow-up draft and its focus. The conversation itself
+    // lives in `AssistantSession`, which is owned by the engine and survives.
+    private func initializeWindow(on screen: NSScreen?) {
+        deinitializeWindow()
+        guard let metrics = NotchRecorderPanel.calculateWindowMetrics(screen: screen) else {
+            logger.error("Notch panel not created: no screen available")
+            return
+        }
+        let newPanel = NotchRecorderPanel(contentRect: metrics.frame)
+        newPanel.allowsKeyWindow = { [weak assistantSession] in
+            assistantSession?.isVisible == true
+        }
+        let hostingView = NSHostingView(rootView: makeView(newPanel.screenMetrics))
+        // The panel frame is set explicitly; wrapping in a container prevents SwiftUI from resizing the window during layout.
+        newPanel.setHostedContent(hostingView, clearLayerBackground: true)
+        panel = newPanel
+        windowController = NSWindowController(window: newPanel)
+    }
+
+    private func deinitializeWindow() {
+        panel?.orderOut(nil)
+        windowController?.close()
+        windowController = nil
+        panel = nil
+    }
+
+}

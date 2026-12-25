@@ -1,62 +1,50 @@
-# Building VoiceInk
+# Building Murmur
 
-## Requirements
+You need an Apple silicon Mac with macOS 15 or later, Xcode with Swift 6.2 or later, Git and CMake (`brew install cmake`).
 
-- macOS 15.0 or later
-- Xcode with Swift 6.2 or later and Command Line Tools
-- Git
-
-## Local Build
+## Local build
 
 ```bash
-git clone https://github.com/Beingpax/VoiceInk.git
-cd VoiceInk
 make local
-open ~/Downloads/VoiceInk.app
+open ~/Downloads/Murmur.app
 ```
 
-`make local` prepares `whisper.xcframework` in `~/VoiceInk-Dependencies`, builds Release in `.local-build`, and copies `VoiceInk.app` to `~/Downloads`.
+This builds `whisper.xcframework` in `~/Murmur-Dependencies` once, then a Release build in `.local-build`, and copies `Murmur.app` to `~/Downloads`. Later builds are incremental.
 
-It uses `LocalBuild.xcconfig`, `VoiceInk.local.entitlements`, and the `LOCAL_BUILD` Swift flag. Without an override, it uses the only available Apple Development identity or falls back to ad-hoc signing when none or multiple are found.
+### Signing
 
-Choose an identity explicitly:
+macOS ties privacy permissions to the signature. Ad-hoc builds ask for them again after every rebuild, so use a stable identity if you build often. `make local` picks the first match:
+
+1. `LOCAL_CODESIGN_IDENTITY="<SHA or name>"`, if you pass it (`-` forces ad-hoc)
+2. a self-signed code signing certificate named `Murmur Local Signer`, which you can create in Keychain Access
+3. your Apple Development identity, if there is exactly one
+4. ad-hoc signing
+
+If you change the identity, System Settings still shows the old permission as on, but macOS refuses it. Turn Murmur off and on again there, or remove it with − and add it back. This is needed once per change of identity.
+
+### Your own bundle ID
 
 ```bash
-make local LOCAL_CODESIGN_IDENTITY="<SHA or name>"
+cp Config/Local.xcconfig.example Config/Local.xcconfig
 ```
 
-Force ad-hoc signing:
+`Local.xcconfig` is git-ignored. The bundle ID also names the data folder in `~/Library/Application Support`, so changing it later starts with empty history and settings. If you run the server, point `MURMUR_DICT_DB` at the new folder.
 
-```bash
-make local LOCAL_CODESIGN_IDENTITY=-
-```
-
-Local builds do not include iCloud dictionary sync or automatic updates. Ad-hoc builds may require macOS permissions again after rebuilding.
-
-## Other Commands
-
-- `make check` — verify required tools
-- `make whisper` — prepare `whisper.xcframework`
-- `make build` — build the standard Debug configuration
-- `make dev` — build and launch `VoiceInk Dev.app`
-- `make run` — launch `~/Downloads/VoiceInk.app`, or the first app found in DerivedData
-- `make release` — create the signed release package
-- `make release-setup` — configure release notarization credentials
-- `make clean` — remove `~/VoiceInk-Dependencies`
-- `make help` — list all commands
-
-## Build with Xcode
+## Xcode
 
 ```bash
 make setup
-open VoiceInk.xcodeproj
+open Murmur.xcodeproj
 ```
 
-Select the `VoiceInk` scheme. Run builds `VoiceInk Dev.app`; Archive uses Release. `LOCAL_BUILD` applies only through `make local`.
+Run the `Murmur` scheme. Debug builds are called `Murmur Dev` and have their own bundle ID, so they can sit next to a Release build. Set `DEVELOPMENT_TEAM` in `Config/Local.xcconfig` to sign them.
 
-## Troubleshooting
+## Tests
 
-- Run `make check` to verify the required tools.
-- Run `make whisper` if the framework is missing.
-- If several Apple Development identities exist, set `LOCAL_CODESIGN_IDENTITY` explicitly.
-- For additional help, open a [GitHub issue](https://github.com/Beingpax/VoiceInk/issues).
+```bash
+xcodebuild test -project Murmur.xcodeproj -scheme Murmur -destination 'platform=macOS' -skipMacroValidation -skipPackagePluginValidation \
+  -xcconfig LocalBuild.xcconfig CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS="$PWD/Murmur/Murmur.local.entitlements"
+cd server && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/python -m pytest
+```
+
+`make help` lists the other commands.
