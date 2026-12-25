@@ -44299,6 +44299,66 @@
           }
         }
       }
+    },
+    "Connect Your Agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接入你的 Agent"
+          }
+        }
+      }
+    },
+    "Copy Prompt for Your Agent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 Agent 接入 Prompt"
+          }
+        }
+      }
+    },
+    "Copied ✓": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制 ✓"
+          }
+        }
+      }
+    },
+    "Paste into Claude Code, Codex, OpenClaw, or Pi to set up scripts, Webhooks, or daily digests.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "贴给 Claude Code、Codex、OpenClaw 或 Pi，让它帮你配好脚本、Webhook 或每日整理。"
+          }
+        }
+      }
+    },
+    "Copy a self-contained setup prompt with Murmur's local endpoints, data paths, Webhook payload, and CLI stdin JSON contract for Claude Code, Codex, OpenClaw, or Pi.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制一份包含 Murmur 本机接口、数据路径、Webhook 结构与本地命令 stdin JSON 契约的完整 Prompt，直接贴给 Claude Code、Codex、OpenClaw 或 Pi。"
+          }
+        }
+      }
+    },
+    "Copy a ready-to-paste integration prompt for Claude Code, Codex, OpenClaw, or Pi.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制可直接贴给 Claude Code、Codex、OpenClaw 或 Pi 的接入 Prompt。"
+          }
+        }
+      }
     }
   },
   "version": "1.1"

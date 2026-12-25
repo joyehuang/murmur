@@ -14,6 +14,8 @@ struct OnboardingTryOutScreen: View {
     @State private var waveTexture: MatrixWaveTexture = .hybrid
     @State private var settledFeedbackActive = false
     @State private var settleResetTask: Task<Void, Never>?
+    @State private var didCopyAgentPrompt = false
+    @State private var copyFeedbackTask: Task<Void, Never>?
     @FocusState private var isFieldFocused: Bool
 
     /// The murmur kept while this page is open.
@@ -128,6 +130,8 @@ struct OnboardingTryOutScreen: View {
         .onDisappear {
             settleResetTask?.cancel()
             settleResetTask = nil
+            copyFeedbackTask?.cancel()
+            copyFeedbackTask = nil
             if recorderUIManager.isRecorderPanelVisible {
                 NotificationCenter.default.post(name: .dismissRecorderPanel, object: nil)
             }
@@ -232,36 +236,83 @@ struct OnboardingTryOutScreen: View {
     }
 
     private var murmurExportHintBar: some View {
-        HStack(spacing: 12) {
-            AppIcon("tray.and.arrow.up", size: 16, tint: AppIconTint.slate)
-                .frame(width: 30, height: 30)
-                .background(AppTheme.Surface.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                AppIcon("tray.and.arrow.up", size: 16, tint: AppIconTint.slate)
+                    .frame(width: 30, height: 30)
+                    .background(AppTheme.Surface.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Murmurs work locally out of the box")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(AppTheme.Text.primary)
-                Text("Saved locally and searchable right away. Anytime later, export to a Markdown folder (like Obsidian) or connect your own Agent via Webhook.")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.Text.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Murmurs work locally out of the box")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(AppTheme.Text.primary)
+                    Text("Saved locally and searchable right away. Anytime later, export to a Markdown folder (like Obsidian) or connect your own Agent via Webhook.")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.Text.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 0)
             }
 
-            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                Button {
+                    copyAgentPrompt()
+                } label: {
+                    HStack(spacing: 4) {
+                        AppIcon(
+                            didCopyAgentPrompt ? "checkmark" : "doc.on.doc",
+                            size: 12,
+                            tint: didCopyAgentPrompt ? AppTheme.Status.positive : AppIconTint.ink
+                        )
+                        Text("Copy Prompt for Your Agent")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(Text("Copy a ready-to-paste integration prompt for Claude Code, Codex, OpenClaw, or Pi."))
 
-            Button {
-                onFinish()
-                MainWindowNavigation.shared.open(.page(.settings), highlighting: .murmursExport)
-            } label: {
-                Text("Configure Export…")
+                if didCopyAgentPrompt {
+                    Text("Copied ✓")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppTheme.Status.positive)
+                        .transition(.opacity)
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    onFinish()
+                    MainWindowNavigation.shared.open(.page(.settings), highlighting: .murmursExport)
+                } label: {
+                    Text("Configure Export…")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .padding(.leading, 42)
+            .animation(.easeOut(duration: 0.16), value: didCopyAgentPrompt)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .appGroupedCard()
+    }
+
+    private func copyAgentPrompt() {
+        let prompt = MurmurAgentPromptBuilder.buildCurrentPrompt()
+        _ = ClipboardManager.copyToClipboard(prompt)
+        copyFeedbackTask?.cancel()
+        withAnimation(.easeOut(duration: 0.16)) {
+            didCopyAgentPrompt = true
+        }
+        copyFeedbackTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                didCopyAgentPrompt = false
+            }
+        }
     }
 }
 

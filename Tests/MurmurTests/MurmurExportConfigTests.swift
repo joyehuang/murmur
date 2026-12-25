@@ -91,4 +91,73 @@ struct MurmurExportConfigTests {
         let noneHealth = LocalServerHealth(["ok": true])
         #expect(noneHealth.isHandoffConfigured == false)
     }
+
+    @Test func agentPromptIncludesRealContractsAndAbbreviatesPaths() {
+        let context = MurmurAgentPromptContext(
+            serverBaseURL: "http://127.0.0.1:8765/",
+            localNotebookDBPath: "/Users/alice/Library/Application Support/Murmur/Murmurs/murmurs.sqlite",
+            markdownEnabled: true,
+            markdownDirectory: "/Users/alice/Documents/Obsidian/Inbox",
+            markdownFileMode: .daily,
+            webhookEnabled: true,
+            handoffTransport: .localCLI,
+            handoffConfigured: true,
+            serverOnline: true
+        )
+
+        let prompt = MurmurAgentPromptBuilder.buildPrompt(context: context, homeDirectory: "/Users/alice")
+
+        // Real local server endpoints
+        #expect(prompt.contains("http://127.0.0.1:8765/health"))
+        #expect(prompt.contains("http://127.0.0.1:8765/v1/murmurs"))
+        #expect(prompt.contains("http://127.0.0.1:8765/v1/murmurs/export/config"))
+        #expect(prompt.contains("http://127.0.0.1:8765/v1/lexicon/learn"))
+
+        // Data paths use ~ rather than raw /Users/<username>
+        #expect(prompt.contains("~/Library/Application Support/Murmur/Murmurs/murmurs.sqlite"))
+        #expect(prompt.contains("~/Documents/Obsidian/Inbox"))
+        #expect(prompt.contains("~/personal-input/murmurs.jsonl"))
+        #expect(!prompt.contains("/Users/alice"))
+
+        // Real Webhook HTTP POST payload fields
+        #expect(prompt.contains("\"event\": \"murmur.created\""))
+        #expect(prompt.contains("\"created_at\""))
+        #expect(prompt.contains("\"device\""))
+
+        // Real Local Command & SSH stdin JSON contract
+        #expect(prompt.contains("\"schema\": \"murmur_handoff_v1\""))
+        #expect(prompt.contains("\"raw_verbatim\""))
+        #expect(prompt.contains("\"dry_run\""))
+        #expect(prompt.contains("HANDOFF_LOCAL_COMMAND"))
+        #expect(prompt.contains("m_test_cli"))
+    }
+
+    @Test func agentPromptSanitizesNonLoopbackServerURLAndHandlesDefaults() {
+        let context = MurmurAgentPromptContext(
+            serverBaseURL: "https://user:tok_sentinel_9988@private-box.tailnet.ts.net:9999",
+            localNotebookDBPath: "",
+            markdownEnabled: false,
+            markdownDirectory: "",
+            markdownFileMode: .single,
+            webhookEnabled: false,
+            handoffTransport: .ssh,
+            handoffConfigured: false,
+            serverOnline: false
+        )
+
+        let prompt = MurmurAgentPromptBuilder.buildPrompt(context: context, homeDirectory: "/Users/bob")
+
+        #expect(prompt.contains("http://127.0.0.1:8765/health"))
+        #expect(!prompt.contains("private-box"))
+        #expect(!prompt.contains("tailnet"))
+        #expect(!prompt.contains("tok_sentinel_9988"))
+        #expect(prompt.contains("~/Library/Application Support/Murmur/Murmurs/murmurs.sqlite"))
+        #expect(prompt.contains("Not enabled yet"))
+        #expect(prompt.contains("Not configured yet"))
+
+        #expect(MurmurAgentPromptBuilder.abbreviateHomePath("/Users/bob", homeDirectory: "/Users/bob") == "~")
+        #expect(MurmurAgentPromptBuilder.abbreviateHomePath("/Users/bob/Notes", homeDirectory: "/Users/bob/") == "~/Notes")
+        #expect(MurmurAgentPromptBuilder.abbreviateHomePath("/tmp/murmur", homeDirectory: "/Users/bob") == "/tmp/murmur")
+        #expect(MurmurAgentPromptBuilder.abbreviateHomePath("   ", homeDirectory: "/Users/bob").isEmpty)
+    }
 }

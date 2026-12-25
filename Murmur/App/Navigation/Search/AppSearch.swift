@@ -199,7 +199,7 @@ enum AppSearchIndex {
             Entry(String(localized: "Hide Dock Icon"), general, .settings, "menu bar only dock", anchor: .hideDockIcon),
             Entry(String(localized: "Launch at Login"), general, .settings, "startup open login boot", anchor: .launchAtLogin),
             Entry(String(localized: "Setup Guide"), general, .settings, "introduction welcome onboarding permissions reset", anchor: .resetOnboarding),
-            Entry(String(localized: "Murmurs & Integrations"), String(localized: "Murmurs & Integrations"), .settings, "murmur murmurs 碎碎念 export markdown obsidian vault webhook post bearer token ssh cli agent handoff", anchor: .murmursExport),
+            Entry(String(localized: "Murmurs & Integrations"), String(localized: "Murmurs & Integrations"), .settings, "murmur murmurs 碎碎念 export markdown obsidian vault webhook post bearer token ssh cli agent handoff prompt copy claude codex openclaw pi", anchor: .murmursExport),
             Entry(String(localized: "Export Settings"), backup, .settings, "backup save export", anchor: .exportSettings),
             Entry(String(localized: "Import Settings"), backup, .settings, "backup restore import", anchor: .importSettings),
             Entry(String(localized: "Diagnostics"), String(localized: "Diagnostics"), .settings, "logs debug support report", anchor: .diagnostics),

@@ -7,6 +7,8 @@ struct MurmursExportSettingsSection: View {
     @State private var isMarkdownExpanded = false
     @State private var isWebhookExpanded = false
     @State private var isAdvancedExpanded = false
+    @State private var didCopyAgentPrompt = false
+    @State private var copyFeedbackTask: Task<Void, Never>?
 
     var body: some View {
         SettingsSection(
@@ -31,6 +33,47 @@ struct MurmursExportSettingsSection: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(AppTheme.Surface.subtle, in: Capsule())
+                }
+            }
+
+            // Quick Agent Integration Prompt (one-click copy for Claude Code / Codex / OpenClaw / Pi)
+            LabeledContent {
+                HStack(spacing: 10) {
+                    if didCopyAgentPrompt {
+                        HStack(spacing: 4) {
+                            AppIcon("checkmark.circle.fill", size: 13, tint: AppTheme.Status.positive)
+                            Text("Copied ✓")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(AppTheme.Status.positive)
+                        }
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    }
+
+                    Button {
+                        copyAgentPrompt()
+                    } label: {
+                        HStack(spacing: 5) {
+                            AppIcon(
+                                didCopyAgentPrompt ? "checkmark" : "doc.on.doc",
+                                size: 13,
+                                tint: didCopyAgentPrompt ? AppTheme.Status.positive : AppIconTint.ink
+                            )
+                            Text("Copy Prompt for Your Agent")
+                        }
+                    }
+                    .help(Text("Copy a ready-to-paste integration prompt for Claude Code, Codex, OpenClaw, or Pi."))
+                }
+                .animation(.easeOut(duration: 0.16), value: didCopyAgentPrompt)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text("Connect Your Agent")
+                        InfoTip("Copy a self-contained setup prompt with Murmur's local endpoints, data paths, Webhook payload, and CLI stdin JSON contract for Claude Code, Codex, OpenClaw, or Pi.")
+                    }
+                    Text("Paste into Claude Code, Codex, OpenClaw, or Pi to set up scripts, Webhooks, or daily digests.")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.Text.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -275,6 +318,10 @@ struct MurmursExportSettingsSection: View {
             isMarkdownExpanded = exportService.config.markdownEnabled
             isWebhookExpanded = exportService.config.webhookEnabled
         }
+        .onDisappear {
+            copyFeedbackTask?.cancel()
+            copyFeedbackTask = nil
+        }
         .task {
             await exportService.refreshFromServer()
             if exportService.config.markdownEnabled { isMarkdownExpanded = true }
@@ -313,6 +360,22 @@ struct MurmursExportSettingsSection: View {
             exportService.config.markdownEnabled = true
             isMarkdownExpanded = true
             Task { await exportService.save() }
+        }
+    }
+
+    private func copyAgentPrompt() {
+        let prompt = MurmurAgentPromptBuilder.buildCurrentPrompt()
+        _ = ClipboardManager.copyToClipboard(prompt)
+        copyFeedbackTask?.cancel()
+        withAnimation(.easeOut(duration: 0.16)) {
+            didCopyAgentPrompt = true
+        }
+        copyFeedbackTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                didCopyAgentPrompt = false
+            }
         }
     }
 
