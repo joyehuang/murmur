@@ -161,6 +161,7 @@ def build_webhook_payload(
         "source": _clean_str(murmur.get("source")) or "text",
         "active_app": _clean_str(murmur.get("active_app")),
         "event": event,
+        **{k: murmur[k] for k in ("selection", "clipboard") if murmur.get(k)},
     }
     if test:
         payload["test"] = True
@@ -542,6 +543,7 @@ class HandoffClient:
             "synced_at": synced_at,
             "notify_telegram": bool(notify_telegram),
             "dry_run": bool(dry_run),
+            **{k: murmur[k] for k in ("selection", "clipboard") if murmur.get(k)},
         }
 
         if not dry_run:

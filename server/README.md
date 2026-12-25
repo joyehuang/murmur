@@ -50,6 +50,9 @@ Both files are git-ignored:
 | `install-service.sh` | Runs the server at login |
 | `murmurs_store.py`, `gatekeeper.py` | Murmurs, tags, and what is worth keeping |
 | `murmur_export.py` | Markdown, webhook, SSH and local command |
+| `murmur_mcp.py`, `murmur-mcp` | MCP server for coding agents, and its installer |
+| `agent_ask.py` | Questions from agents, answered by voice |
+| `post_transcribe.py` | Your script between cleanup and pasting |
 | `peer_sync.py` | Sync with a second server |
 
 ## Murmurs export
@@ -64,6 +67,77 @@ The [main README](../README.en.md#take-over-your-murmurs) describes the three wa
 | `HANDOFF_LOCAL_COMMAND` | Command to run on this Mac |
 
 A handoff command gets one JSON object on standard input (`id`, `text`, `raw_verbatim`, `tag`, `ts`, `target`, `dry_run`…). Over SSH, the last line it prints must be JSON with `"ok": true`. A local command only has to exit with 0. Without a command, sending a murmur to your agent uses the webhook, with the event `murmur.handoff`.
+
+A murmur can carry the text you had selected or just copied: send `selection` and `clipboard` with `POST /v1/murmurs` or with the recording. The webhook and the handoff command get them as fields of the same name, and only when they are set.
+
+## MCP: let your agent look things up
+
+```bash
+./murmur-mcp install --dry-run   # shows which config files would change
+./murmur-mcp install             # Claude Code, Codex, Cursor and Pi, if installed
+```
+
+`--client claude` (or `codex`, `cursor`, `pi`) picks one. Your other settings stay as they are, and the old file is kept next to the new one as `*.before-murmur`. Restart the agent afterwards. For another client, use the absolute path of `murmur-mcp` as a stdio server without arguments.
+
+| Tool | Does |
+| --- | --- |
+| `search_murmurs` | Finds murmurs by words, tag and date |
+| `list_recent_dictations` | Lists what you dictated lately, or searches it |
+| `get_murmur` | One murmur with all details |
+| `learn_lexicon` | Teaches a misheard word, like `POST /v1/lexicon/learn` |
+
+**What a tool returns goes to your agent's model provider.** That includes everything you dictated recently, in any app.
+
+## Your own script before pasting
+
+Put an executable at `~/.config/murmur/hooks/post-transcribe`. It runs after each recording this server transcribes, once the text is cleaned up. Without that file nothing runs. It gets one JSON object on standard input:
+
+```json
+{
+  "text": "cleaned-up text", "raw_text": "recognised speech", "mode": "dictation", "polish_mode": "light",
+  "app": "Terminal", "app_bundle": "com.apple.Terminal", "window_title": null,
+  "selection": null, "clipboard": null, "language": "zh", "store": true
+}
+```
+
+`mode` is `dictation` or `murmur`. `store` is false for test requests that should leave no trace. Print the new text, or JSON with `text`, `route` or both:
+
+| `route` | Effect |
+| --- | --- |
+| `paste` | As usual (default) |
+| `murmur` | Saves it as a murmur; the app should not paste it |
+| `none` | Your script took care of it; the app should not paste it |
+
+If the script fails, prints nothing or takes longer than 15 s, the original text is used. The transcription response then has `hook`: `{"route", "changed", "ms", "error"}`. A client that sees `hook` must not run the script again. If the text was changed, the history also keeps `text_before_hook`.
+
+## Agents that ask you
+
+An agent posts a question, the app shows it, and your spoken answer goes back. [integrations](../integrations/README.md) has ready-made hooks for Claude Code and Pi.
+
+| Request | Who | Does |
+| --- | --- | --- |
+| `POST /v1/agent/ask` | Agent | Asks. `message` is required; `kind` (`question`, `stop`, `permission`, `notification`), `agent`, `title`, `session_id`, `cwd`, `tool_name`, `timeout_sec` (300, at most 3600) and `wait_sec` are optional |
+| `GET /v1/agent/ask/{id}?wait_sec=20` | Agent | Waits up to 25 s for the answer. Repeat while `status` is `pending` |
+| `GET /v1/agent/ask?after=REVISION&wait_sec=20` | App | Open questions, oldest first, and `revision`. With `after`, returns as soon as something changes |
+| `POST /v1/agent/ask/{id}/reply` | App | Answers with `text`, or `decision` (`allow`, `deny`) from a button |
+| `POST /v1/agent/ask/{id}/dismiss` | Both | Closes it without an answer |
+
+A question looks like this, and `status` is `pending`, `answered`, `dismissed` or `expired`:
+
+```json
+{
+  "id": "ask_…", "status": "answered", "kind": "permission", "agent": "Claude Code", "title": "Allow Bash?",
+  "message": "make test", "tool_name": "Bash", "session_id": "…", "cwd": "/Users/me/app",
+  "created_at": 1798222324.8, "expires_at": 1798222444.8, "closed_at": 1798222330.1, "reply": "可以", "decision": "allow"
+}
+```
+
+- Times are Unix seconds. Only the first answer counts; later ones get HTTP 409.
+- `decision` is set for permissions only. A spoken answer allows only if it is a plain yes, such as “可以” or “go ahead”. Everything else denies, and the agent gets your words.
+- Nobody waits for the answer to a `notification`.
+- A new `question` or `stop` closes the previous one of the same `session_id`.
+- Requests with an `Origin` header get HTTP 403, so no web page can answer for you.
+- Questions are stored in the server's database and deleted after 7 days.
 
 ## Second server
 

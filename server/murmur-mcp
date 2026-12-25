@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# `murmur-mcp install [--dry-run]` adds Murmur to your coding agents; without arguments it is the MCP server itself.
+here="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+python="$here/.venv/bin/python"
+[[ -x "$python" ]] || python=python3
+exec "$python" "$here/murmur_mcp.py" "$@"

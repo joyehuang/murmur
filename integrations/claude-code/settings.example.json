@@ -1,0 +1,38 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/murmur/integrations/claude-code/murmur-ask",
+            "timeout": 150
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/murmur/integrations/claude-code/murmur-ask",
+            "timeout": 150
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "elicitation_dialog|agent_needs_input",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/murmur/integrations/claude-code/murmur-ask",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

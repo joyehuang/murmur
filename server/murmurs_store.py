@@ -646,6 +646,8 @@ class MurmurStore:
             "pa_target": meta.get("pa_target"),
             "pa_synced_at": meta.get("pa_synced_at"),
             "pa_handoff": meta.get("pa_handoff"),
+            "selection": meta.get("selection"),
+            "clipboard": meta.get("clipboard"),
             "meta": meta,
         }
 

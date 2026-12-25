@@ -48,17 +48,20 @@ def test_dual_speculation_cancels_losing_branch_immediately(monkeypatch):
 
 def test_reroute_cancels_initial_speculative_branch(monkeypatch):
     monkeypatch.setattr(polish_router, "DUAL_SPECULATION", True)
-    monkeypatch.setattr(
-        polish_router,
-        "decide_polish_level",
-        lambda *args, **kwargs: {"mode": "restructure", "ms": 2.0},
-    )
+    light_started = threading.Event()
+
+    def decide(*args, **kwargs):
+        light_started.wait(timeout=2.0)  # a branch that never started has nothing to cancel
+        return {"mode": "restructure", "ms": 2.0}
+
+    monkeypatch.setattr(polish_router, "decide_polish_level", decide)
 
     seen: list[tuple[str, threading.Event]] = []
 
     def polish_fn(mode: str, cancel_event: threading.Event):
         seen.append((mode, cancel_event))
         if mode == "light":
+            light_started.set()
             cancel_event.wait(timeout=2.0)
         return (f"out:{mode}",)
 

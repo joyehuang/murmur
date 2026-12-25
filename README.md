@@ -41,6 +41,10 @@ curl http://127.0.0.1:8765/v1/lexicon/learn \
   -d '{"wrong": "REPL", "right": "repo"}'
 ```
 
+**它也能自己来查。** 在 `server` 目录运行 `./murmur-mcp install`，Claude Code、Codex、Cursor 和 Pi 就能通过 MCP 搜索碎碎念、查看最近的听写、教 Murmur 认词。先加 `--dry-run` 可以只看会改哪些文件。
+
+还可以[在粘贴前跑一段自己的脚本](server/README.md#your-own-script-before-pasting)，或者[让 Agent 主动问你](integrations/README.md)。后者目前只有服务端接口和 Hook，App 里的提问窗口还在开发。
+
 <details>
 <summary><b>接入细节：Webhook 请求体与命令脚本</b></summary>
 
@@ -129,8 +133,9 @@ print(json.dumps({"ok": True}))
 | --- | --- | --- |
 | **录音** | 本机，随历史保存 | 你选了云端语音服务 |
 | **听写的文字** | 本机 | 你开启了云端润色，或给本地服务填了 `POLISH_API_KEY` 或 `GEMINI_API_KEY`。决策模型会收到文字和当前 App 的名称 |
-| **窗口与选区文字** | 在本机识别，本地服务不保存 | 开启云端润色时，相关部分可能一并发出，供它参考 |
+| **窗口与选区文字** | 在本机识别，本地服务不保存；随碎碎念一起提交的选区和剪贴板除外 | 开启云端润色时，相关部分可能一并发出，供它参考 |
 | **碎碎念** | 本机的 SQLite | 你开启了 Webhook，或把它发给 SSH 上的 Agent。润色和分类时与听写相同 |
+| **MCP 查到的内容** | 本机 | 你给 Agent 装了 MCP。它查到的碎碎念和听写会发给它的模型服务商 |
 | **API 密钥** | 钥匙串。`make local` 构建的版本存在只有你能读的文件里 | 只发给对应的服务商 |
 
 - App 的数据在 `~/Library/Application Support`，本地服务的数据在 `~/personal-input`。服务运行时，Webhook 的 Token 也会存进 `~/personal-input/settings.json`。
@@ -215,7 +220,8 @@ App 用 macOS 原生框架写成，本地识别靠 MLX 加速，所以目前没�
 | `Murmur/Features` | 每个功能一个目录：录音、碎碎念、词典、模式、历史等 |
 | `Murmur/Infrastructure` | 音频采集与回声消除、服务商、存储、钥匙串 |
 | `RefineXPC`、`Shared` | 在独立进程里运行的本机润色模型 |
-| `server` | 语音识别、润色、词典和碎碎念接口 |
+| `server` | 语音识别、润色、词典和碎碎念接口，以及 MCP |
+| `integrations` | Claude Code 和 Pi 的 Hook 示例 |
 
 欢迎反馈问题和提交 PR，先看一眼 [CONTRIBUTING.md](CONTRIBUTING.md)。
 

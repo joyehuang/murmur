@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Claude Code hook: asks you through Murmur and gives Claude your spoken answer.
+
+Handles Stop, PermissionRequest and Notification; settings.example.json shows how to register it.
+Without a Murmur server, or without an answer, Claude Code goes on as if this hook did not exist.
+"""
+import json
+import os
+import signal
+import sys
+import time
+import urllib.error
+import urllib.request
+
+BASE = os.environ.get("MURMUR_SERVER_URL", "http://127.0.0.1:8765").rstrip("/") + "/v1/agent/ask"
+WAIT_SEC = float(os.environ.get("MURMUR_ASK_WAIT_SEC", "120"))
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def call(path="", body=None, timeout=5):
+    req = urllib.request.Request(
+        BASE + path,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with OPENER.open(req, timeout=timeout) as resp:
+        return json.loads(resp.read())
+
+
+def dismiss(ask_id):
+    try:
+        call("/%s/dismiss" % ask_id, {})
+    except (OSError, ValueError):
+        pass  # already closed, or the server is gone
+
+
+def ask(**fields):
+    """The closed question, or None if nobody answered."""
+    deadline = time.monotonic() + WAIT_SEC
+    question = call(body=dict(fields, agent="Claude Code", timeout_sec=WAIT_SEC))
+
+    def stop(*_):
+        dismiss(question["id"])
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    while question["status"] == "pending" and time.monotonic() < deadline:
+        try:
+            question = call("/%s?wait_sec=20" % question["id"], timeout=30)
+        except urllib.error.HTTPError:
+            return None
+        except (OSError, ValueError):
+            time.sleep(1)  # the server is restarting; it keeps open questions
+    return question if question["status"] == "answered" else None
+
+
+def permission_text(event):
+    tool_input = event.get("tool_input") or {}
+    detail = tool_input.get("command") or tool_input.get("file_path") or tool_input.get("url")
+    return detail or json.dumps(tool_input, ensure_ascii=False)
+
+
+def main():
+    event = json.load(sys.stdin)
+    name = event.get("hook_event_name")
+    session = {"session_id": event.get("session_id") or "", "cwd": event.get("cwd") or ""}
+
+    if name == "PermissionRequest":
+        tool = event.get("tool_name") or "a tool"
+        if tool in ("AskUserQuestion", "ExitPlanMode"):
+            return 0  # these need a choice on screen
+        message = permission_text(event)
+        if len(message) > 8000:
+            return 0  # the server would cut it; nobody should approve what they cannot see
+        answer = ask(kind="permission", tool_name=tool, title="Allow %s?" % tool, message=message, **session)
+        if answer is None:
+            return 0
+        decision = {"behavior": "allow"}
+        if answer["decision"] != "allow":
+            said = answer.get("reply")
+            decision = {"behavior": "deny", "message": "The user said: %s" % said if said else "The user said no."}
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": name, "decision": decision}}))
+        return 0
+
+    title = os.path.basename(session["cwd"])
+    if name == "Notification":
+        # Claude Code takes no answer to these, so nobody waits for one.
+        call(body=dict(session, agent="Claude Code", kind="notification", title=title,
+                       message=event.get("message") or "Claude needs you.", timeout_sec=60))
+    elif name == "Stop":
+        # The end of a long message is where Claude says what it needs.
+        message = (event.get("last_assistant_message") or "Claude is done.")[-8000:]
+        answer = ask(kind="stop", title=title, message=message, **session)
+        if answer is not None:
+            print(json.dumps({"decision": "block", "reason": "The user answered by voice: %s" % answer["reply"]}))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError):
+        sys.exit(0)

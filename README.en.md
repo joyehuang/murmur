@@ -104,6 +104,10 @@ print(json.dumps({"ok": True}))
 
 Enter `python3 ~/bin/murmur-ingest.py` as the command. For SSH, also enter `user@host`; the login must work with a key and no password. Use **Send Test** and **Test Connection** to check your setup. The same options can be set on the server with [environment variables](server/README.md#murmurs-export).
 
+**Your agent can look things up itself.** Run `./murmur-mcp install` in `server`, and Claude Code, Codex, Cursor and Pi can search your murmurs, list recent dictations and teach Murmur words over [MCP](server/README.md#mcp-let-your-agent-look-things-up). `--dry-run` shows which files would change.
+
+You can also [run your own script before pasting](server/README.md#your-own-script-before-pasting), or [let agents ask you](integrations/README.md). For the latter, only the server and the hooks exist so far; the window in the app is still being built.
+
 ## How it fits together
 
 ```text
@@ -126,7 +130,8 @@ Enter `python3 ~/bin/murmur-ingest.py` as the command. For SSH, also enter `user
 | `Murmur/Infrastructure` | Audio capture and echo cancellation, providers, storage, Keychain |
 | `RefineXPC`, `Shared` | Separate process that runs the on-device cleanup model |
 | `Config` | Bundle ID, data folder and team |
-| `server` | Speech, cleanup, lexicon and murmurs API |
+| `server` | Speech, cleanup, lexicon and murmurs API, and MCP |
+| `integrations` | Sample hooks for Claude Code and Pi |
 
 ## Privacy
 
@@ -135,6 +140,8 @@ Enter `python3 ~/bin/murmur-ingest.py` as the command. For SSH, also enter `user
 - Text leaves your Mac if you turn on a cloud LLM, in the app or with `POLISH_API_KEY` on the server.
 - With `SPECULATIVE_POLISH=1` on the server (off by default), text is sent for cleanup at pauses, so a recording you cancel may already have left your Mac.
 - Murmurs leave your Mac if you turn on a webhook or SSH handoff. A webhook token is also saved in `~/personal-input/settings.json` when the server runs.
+- If you install the MCP server, the murmurs and dictations your agent looks up go to its model provider.
+- Selected or copied text is stored only if it was sent along with a murmur.
 - API keys are stored in the Keychain. `make local` builds keep them in a file only you can read, because the Keychain needs a paid signing identity.
 - The server has no login and listens on `127.0.0.1` only. Put authentication in front of it before you expose it.
 

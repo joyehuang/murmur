@@ -36,9 +36,11 @@ from gatekeeper import DECISION_MODEL, MurmurGatekeeper, load_decision_api_key
 from murmurs_store import CANONICAL_TAGS, MurmurStore, evaluate_murmur_intake_rules
 import murmur_export
 from murmur_export import HandoffClient, MurmurExportManager
+import agent_ask
 from adaptive_lexicon import AdaptiveLexicon, _ClosingConnection
 import inline_guard
 import live_asr
+import post_transcribe
 import owner_profile
 import spoken_domains
 import polish_router
@@ -1041,6 +1043,7 @@ murmur_gatekeeper = MurmurGatekeeper(
     audit_log_path=DATA_DIR / "gatekeeper_decisions.jsonl",
     enable_deepseek_fallback=True,
 )
+ask_store = agent_ask.AskStore(DB_PATH)
 gatekeeper_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="murmur-gatekeeper")
 import peer_sync  # noqa: E402  (source_device + sync with a second server)
 peer_sync.ensure_utterance_schema(DB_PATH)
@@ -2880,6 +2883,12 @@ def judge_murmur_intake_semantic(
         }
 
 
+def _speech_context(selection: Any, clipboard: Any) -> dict[str, str]:
+    """Text the user had selected or just copied when they spoke; kept in the murmur's meta."""
+    found = {"selection": selection, "clipboard": clipboard}
+    return {k: v[:SPEECH_CONTEXT_MAX_CHARS] for k, v in found.items() if isinstance(v, str) and v.strip()}
+
+
 def _create_synced_murmur(
     record: dict[str, Any],
     *,
@@ -2889,6 +2898,7 @@ def _create_synced_murmur(
     polish_mode_used: str,
     gate_result: dict[str, Any],
     source: str = "voice",
+    speech_context: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     murmur_capture_mode = "murmur" if murmur_mode else "dictation"
     gate_cat = gate_result.get("category") or gate_result.get("tag")
@@ -2918,6 +2928,7 @@ def _create_synced_murmur(
             "original_capture_mode": resolved_capture_mode,
             "polish_mode": polish_mode_used,
             "asr_model": MODEL_REPO,
+            **(speech_context or {}),
             "intake_gate": {
                 "decision": gate_result.get("decision"),
                 "category": gate_result.get("category"),
@@ -2939,6 +2950,7 @@ def _create_synced_murmur(
 early_limiter = live_asr.SpeculationLimiter()
 _LIVE_LOCK = threading.Lock()
 _LIVE_DICTATIONS: dict[str, "LiveDictation"] = {}
+SPEECH_CONTEXT_MAX_CHARS = 20000
 LIVE_CONTEXT_FIELDS = (
     "context_before", "selected_text", "context_after", "window_title", "screen_context",
     "focused_app_name", "focused_app_bundle_id",
@@ -3256,6 +3268,7 @@ app = FastAPI(title="Cohere Transcribe 2.0 + Personal Input Session")
 
 _QUIET_ACCESS_PATHS = frozenset({
     "/health",
+    "/v1/agent/ask",
     "/v1/lexicon/vocabulary",
     "/v1/sync/utterances",
     "/v1/usage/summary",
@@ -3328,6 +3341,8 @@ def health() -> dict[str, Any]:
         "murmurs_export": murmur_export_manager.health_summary(),
         "adaptive_lexicon": adaptive_lexicon.stats() if adaptive_lexicon is not None else {"enabled": False},
         "speculative_polish": {"enabled": SPECULATIVE_POLISH, **early_limiter.snapshot},
+        "post_transcribe_hook": post_transcribe.is_enabled(),
+        "agent_asks_pending": len(ask_store.pending()),
     }
 
 
@@ -3903,6 +3918,8 @@ async def capture_intent(
     window_title: str | None = Form(None),
     screen_context: str | None = Form(None),
     live_session: str | None = Form(None),
+    selection: str | None = Form(None),
+    clipboard: str | None = Form(None),
     store: bool = Form(True),
     need_timestamps: bool = True,
 ) -> JSONResponse:
@@ -4047,6 +4064,27 @@ async def capture_intent(
             "word_timestamps": [],
         })
 
+    speech_context = _speech_context(selection, clipboard)
+    hook_report: dict[str, Any] | None = None
+    text_before_hook = polished_text
+    if not is_guest and post_transcribe.is_enabled():
+        polished_text, hook_report = await run_in_threadpool(
+            post_transcribe.run,
+            {
+                "text": polished_text,
+                "raw_text": asr_out["text"],
+                "mode": "murmur" if murmur_mode else "dictation",
+                "polish_mode": polish_mode_used,
+                "app": resolved_active_app,
+                "app_bundle": resolved_focused_bundle or None,
+                "window_title": window_title or None,
+                "selection": speech_context.get("selection") or resolved_selected_text or None,
+                "clipboard": speech_context.get("clipboard"),
+                "language": asr_out["lang_used"],
+                "store": store,
+            },
+        )
+
     resolved_source_device = await peer_sync.resolve_source_device(
         request, device if isinstance(device, str) else None
     )
@@ -4082,6 +4120,10 @@ async def capture_intent(
     }
     if asr_out.get("live"):
         record["live"] = asr_out["live"]
+    if hook_report is not None:
+        record["hook"] = hook_report
+        if hook_report["changed"]:
+            record["text_before_hook"] = text_before_hook
     if not store:
         return JSONResponse(record)  # for checks: no history, no murmur, nothing learned
     today_str = dt.datetime.now().strftime("%Y-%m-%d")
@@ -4105,7 +4147,21 @@ async def capture_intent(
         persist_utterance(record)
     else:
         _PERSIST_EXECUTOR.submit(persist_utterance, dict(record))
-    if resolved_sync_murmur:
+    hook_wants_murmur = bool(hook_report and hook_report["route"] == "murmur") and not record.get("inline_merge")
+    if hook_wants_murmur and not murmur_mode:
+        murmur = _create_synced_murmur(
+            record,
+            murmur_mode=True,
+            resolved_capture_mode=resolved_capture_mode,
+            resolved_tag=resolved_tag,
+            polish_mode_used=polish_mode_used,
+            gate_result={"decision": "SAVE_MURMUR", "engine": "hook", "stage": "hook", "reason": "post_transcribe"},
+            source="voice",
+            speech_context=speech_context,
+        )
+        record["murmur_id"] = murmur["id"]
+        record["murmur"] = murmur
+    elif resolved_sync_murmur:
         wait_gate = _parse_bool(qp.get("wait_murmur_gate"), default=False)
         if murmur_mode:
             gate_res = murmur_gatekeeper.evaluate(
@@ -4126,6 +4182,7 @@ async def capture_intent(
                 polish_mode_used=polish_mode_used,
                 gate_result=gate_res,
                 source="voice",
+                speech_context=speech_context,
             )
             record["murmur_gate"] = {**gate_res, "synced": True}
             record["mode"] = "murmur"
@@ -4226,6 +4283,8 @@ async def openai_compat_transcribe(
     window_title: str | None = Form(None),
     screen_context: str | None = Form(None),
     live_session: str | None = Form(None),
+    selection: str | None = Form(None),
+    clipboard: str | None = Form(None),
     store: bool = Form(True),
 ):
     qp = request.query_params
@@ -4287,6 +4346,8 @@ async def openai_compat_transcribe(
         window_title=window_title,
         screen_context=screen_context,
         live_session=live_session,
+        selection=selection,
+        clipboard=clipboard,
         store=store,
         need_timestamps=(fmt in ("verbose_json", "srt", "vtt")),
     )
@@ -4315,6 +4376,10 @@ async def openai_compat_transcribe(
             "cluster_id": body.get("cluster_id"),
             "murmur": body.get("murmur"),
         }
+    if body.get("hook"):
+        murmur_extra["hook"] = body["hook"]
+        if body.get("murmur_id"):
+            murmur_extra["murmur_id"] = body["murmur_id"]
 
     if fmt == "verbose_json":
         return JSONResponse(
@@ -4442,6 +4507,18 @@ async def create_murmur_api(request: Request) -> JSONResponse:
                 punctuation_style=punctuation_style,
                 mode="murmur",
                 tag=tag,
+                focused_app_name=None,
+                focused_app_bundle_id=None,
+                context_before=None,
+                selected_text=None,
+                context_after=None,
+                sync_murmur=None,
+                window_title=None,
+                screen_context=None,
+                live_session=None,
+                selection=form.get("selection"),
+                clipboard=form.get("clipboard"),
+                store=True,
             )
             body = json.loads(res.body.decode("utf-8"))
             if body.get("skipped"):
@@ -4483,6 +4560,7 @@ async def create_murmur_api(request: Request) -> JSONResponse:
                 tag=tag,
                 ts=str(form.get("ts")) if form.get("ts") else None,
                 polish_ms=polish_ms,
+                meta=_speech_context(form.get("selection"), form.get("clipboard")),
             )
         )
         return JSONResponse({"ok": True, **murmur})
@@ -4522,7 +4600,7 @@ async def create_murmur_api(request: Request) -> JSONResponse:
 
     source = str(body.get("source") or ("voice" if body.get("utterance_id") or body.get("audio_ms") else "text"))
     explicit_tags = body.get("tags") if isinstance(body.get("tags"), list) else None
-    meta = {"capture_mode": "murmur", **meta}
+    meta = {"capture_mode": "murmur", **meta, **_speech_context(body.get("selection"), body.get("clipboard"))}
     try:
         murmur = await run_in_threadpool(
             lambda: murmur_store.create_murmur(
@@ -4635,6 +4713,14 @@ async def handoff_murmur_api(murmur_id: str, request: Request) -> JSONResponse:
         print(f"[handoff] error id={murmur_id}: {exc}", flush=True)
         raise HTTPException(status_code=502, detail=f"Handoff failed: {str(exc)[:180]}")
     return JSONResponse(result)
+
+
+@app.get("/v1/murmurs/{murmur_id}")
+def get_murmur_api(murmur_id: str) -> dict[str, Any]:
+    murmur = murmur_store.get_murmur(murmur_id)
+    if murmur is None:
+        raise HTTPException(status_code=404, detail="Murmur not found")
+    return murmur
 
 
 @app.patch("/v1/murmurs/{murmur_id}")
@@ -4953,6 +5039,7 @@ app.include_router(
         data_dir=DATA_DIR,
     )
 )
+app.include_router(agent_ask.build_router(ask_store))
 peer_puller.start()
 if ASR_PREWARM_ON_START:
     asr_mgr.prewarm_async()
