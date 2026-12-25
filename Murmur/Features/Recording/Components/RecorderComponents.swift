@@ -208,42 +208,6 @@ struct ProcessingIndicator: View {
     }
 }
 
-// MARK: - Progress Dot Animation
-
-struct ProgressAnimation: View {
-    let color: Color
-    let animationSpeed: Double
-
-    private let dotCount = 5
-    private let dotSize: CGFloat = 3
-    private let dotSpacing: CGFloat = 2
-
-    @State private var startDate = Date()
-
-    init(color: Color = .white, animationSpeed: Double = 0.3) {
-        self.color = color
-        self.animationSpeed = animationSpeed
-    }
-
-    var body: some View {
-        let interval = max(animationSpeed, 0.05)
-        TimelineView(.periodic(from: startDate, by: interval)) { context in
-            let elapsed = max(0, context.date.timeIntervalSince(startDate))
-            let step = Int(elapsed / interval) % (dotCount + 2)
-            let currentDot = step > dotCount ? -1 : step
-
-            HStack(spacing: dotSpacing) {
-                ForEach(0..<dotCount, id: \.self) { index in
-                    RoundedRectangle(cornerRadius: dotSize / 2)
-                        .fill(color.opacity(index <= currentDot ? 0.85 : 0.25))
-                        .frame(width: dotSize, height: dotSize)
-                }
-            }
-        }
-        .onAppear { startDate = Date() }
-    }
-}
-
 // MARK: - Mode Button
 
 struct RecorderModeButton: View {
@@ -392,33 +356,58 @@ struct RecorderStatusDisplay: View {
         self.recordingStartedAt = recordingStartedAt
     }
 
-    var body: some View {
-        Group {
-            if currentState == .enhancing {
-                ProcessingStatusDisplay(mode: .enhancing, color: AppTheme.OnDark.text).transition(.opacity)
-            } else if currentState == .transcribing {
-                ProcessingStatusDisplay(mode: .transcribing, color: AppTheme.OnDark.text).transition(.opacity)
-            } else if currentState == .recording {
-                HStack(spacing: 0) {
-                    AudioVisualizer(
-                        audioMeterProvider: audioMeterProvider,
-                        color: AppTheme.OnDark.text,
-                        isActive: true
-                    )
-                    .scaleEffect(y: menuBarHeight != nil ? min(1.0, (menuBarHeight! - 8) / 25) : 1.0, anchor: .center)
+    private var waveHeight: CGFloat {
+        if let menuBarHeight {
+            return max(24, min(32, menuBarHeight - 5))
+        }
+        return 34
+    }
 
-                    if let recordingStartedAt {
-                        RecordingDurationBadge(startedAt: recordingStartedAt)
-                    }
-                }
-                .transition(.opacity)
-            } else {
-                StaticVisualizer(color: AppTheme.OnDark.text)
-                    .scaleEffect(y: menuBarHeight != nil ? min(1.0, (menuBarHeight! - 8) / 25) : 1.0, anchor: .center)
-                    .transition(.opacity)
+    private var statusLabel: String {
+        switch currentState {
+        case .transcribing:
+            return String(localized: "Transcribing")
+        case .enhancing:
+            return String(localized: "Enhancing")
+        default:
+            return ""
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            MatrixWaveView(
+                phase: MatrixWavePhase.from(currentState),
+                texture: .hybrid,
+                presentation: .compactPill,
+                audioMeterProvider: audioMeterProvider,
+                statusText: statusLabel
+            )
+            .frame(
+                minWidth: menuBarHeight != nil ? 86 : 112,
+                idealWidth: menuBarHeight != nil ? 96 : 144,
+                maxWidth: menuBarHeight != nil ? 104 : .infinity,
+                minHeight: waveHeight,
+                maxHeight: waveHeight
+            )
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black, location: 0.07),
+                        .init(color: .black, location: 0.93),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
+
+            if currentState == .recording, let recordingStartedAt {
+                RecordingDurationBadge(startedAt: recordingStartedAt)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: currentState)
+        .frame(height: waveHeight)
     }
 }
 

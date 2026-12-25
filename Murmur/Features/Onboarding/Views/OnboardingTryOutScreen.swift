@@ -4,12 +4,16 @@ struct OnboardingTryOutScreen: View {
     let onBack: () -> Void
     let onFinish: () -> Void
 
+    @EnvironmentObject private var engine: MurmurEngine
     @EnvironmentObject private var recorderUIManager: RecorderUIManager
     @ObservedObject private var murmurs = MurmurStore.shared
     @AppStorage("primaryRecordingShortcutMode")
     private var primaryRecordingShortcutModeRawValue = RecordingShortcutManager.Mode.hybrid.rawValue
     @State private var dictated = ""
     @State private var openedAt = Date()
+    @State private var waveTexture: MatrixWaveTexture = .hybrid
+    @State private var settledFeedbackActive = false
+    @State private var settleResetTask: Task<Void, Never>?
     @FocusState private var isFieldFocused: Bool
 
     /// The murmur kept while this page is open.
@@ -34,10 +38,50 @@ struct OnboardingTryOutScreen: View {
         }
     }
 
+    private var stagePhase: MatrixWavePhase {
+        switch engine.recordingState {
+        case .recording:
+            return .recording
+        case .transcribing:
+            return .transcribing
+        case .enhancing:
+            return .enhancing
+        case .idle, .starting, .busy:
+            return settledFeedbackActive ? .settled : .idle
+        }
+    }
+
+    private var latestDictatedLine: String {
+        dictated
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .last(where: { !$0.isEmpty }) ?? ""
+    }
+
+    private var stageStatusText: String {
+        switch engine.recordingState {
+        case .recording:
+            let partial = engine.partialTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            return partial.isEmpty ? String(localized: "Listening…") : partial
+        case .transcribing:
+            return String(localized: "Transcribing")
+        case .enhancing:
+            return String(localized: "Enhancing")
+        case .idle, .starting, .busy:
+            if !latestDictatedLine.isEmpty {
+                return latestDictatedLine
+            }
+            if let murmurText = newMurmur?.text.trimmingCharacters(in: .whitespacesAndNewlines), !murmurText.isEmpty {
+                return murmurText
+            }
+            return String(localized: "Hold your shortcut and speak…")
+        }
+    }
+
     var body: some View {
         OnboardingStepScreen(stage: .tryOut) {
             ScrollView {
-                VStack(spacing: 14) {
+                VStack(spacing: 12) {
                     HStack(spacing: 10) {
                         Text("Your shortcut").font(.callout.weight(.semibold))
                         ShortcutRecorder(action: .primaryRecording, restoresOnCancel: true)
@@ -49,11 +93,18 @@ struct OnboardingTryOutScreen: View {
                         Spacer(minLength: 0)
                     }
                     LocalServerBanner(consequence: "")
+                    OnboardingMatrixWaveStageCard(
+                        phase: stagePhase,
+                        texture: $waveTexture,
+                        audioMeterProvider: engine.recorder.audioMeterSnapshot,
+                        statusText: stageStatusText,
+                        recordingStartedAt: engine.recordingStartedAt
+                    )
                     HStack(alignment: .top, spacing: 14) {
                         dictationCard
                         murmurCard
                     }
-                    .frame(minHeight: 250)
+                    .frame(minHeight: 214)
                     .fixedSize(horizontal: false, vertical: true)
                     murmurExportHintBar
                 }
@@ -75,9 +126,31 @@ struct OnboardingTryOutScreen: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { isFieldFocused = true }
         }
         .onDisappear {
+            settleResetTask?.cancel()
+            settleResetTask = nil
             if recorderUIManager.isRecorderPanelVisible {
                 NotificationCenter.default.post(name: .dismissRecorderPanel, object: nil)
             }
+        }
+        .onChange(of: dictated) { _, newValue in
+            if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                triggerSettledPulse()
+            }
+        }
+        .onChange(of: newMurmur?.id) { _, newID in
+            if newID != nil {
+                triggerSettledPulse()
+            }
+        }
+    }
+
+    private func triggerSettledPulse() {
+        settleResetTask?.cancel()
+        settledFeedbackActive = true
+        settleResetTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            settledFeedbackActive = false
         }
     }
 
@@ -91,7 +164,7 @@ struct OnboardingTryOutScreen: View {
                 .font(.body)
                 .scrollContentBackground(.hidden)
                 .focused($isFieldFocused)
-                .frame(minHeight: 120)
+                .frame(minHeight: 96)
                 .padding(8)
                 .background(AppTheme.Surface.subtle, in: RoundedRectangle(cornerRadius: AppTheme.Radius.medium))
                 .overlay(
@@ -189,5 +262,160 @@ struct OnboardingTryOutScreen: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .appGroupedCard()
+    }
+}
+
+// MARK: - Dark Obsidian Live Voice Stage
+
+struct OnboardingMatrixWaveStageCard: View {
+    let phase: MatrixWavePhase
+    @Binding var texture: MatrixWaveTexture
+    let audioMeterProvider: () -> AudioMeter
+    let statusText: String
+    let recordingStartedAt: Date?
+
+    private var cardShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 18, style: .continuous)
+    }
+
+    private var statusDotColor: Color {
+        switch phase {
+        case .recording:
+            return AppTheme.Status.error
+        case .transcribing, .enhancing:
+            return Color.white.opacity(0.92)
+        case .settled:
+            return Color.white.opacity(0.75)
+        case .idle:
+            return Color.white.opacity(0.28)
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            MatrixWaveView(
+                phase: phase,
+                texture: texture,
+                presentation: .stageCard,
+                audioMeterProvider: audioMeterProvider,
+                statusText: statusText,
+                prefersSubtleAmbientWave: true
+            )
+
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 6, height: 6)
+                        .shadow(color: phase == .recording || phase.isProcessing ? statusDotColor.opacity(0.7) : .clear, radius: 5)
+
+                    stageTimer
+                }
+
+                textureSwitcher
+            }
+            .padding(.top, 14)
+            .padding(.trailing, 16)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 128)
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(red: 0.094, green: 0.094, blue: 0.106),
+                    Color(red: 0.067, green: 0.067, blue: 0.078),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
+        .clipShape(cardShape)
+        .overlay(
+            cardShape.strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(0.14),
+                        Color.white.opacity(0.055),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 0.75
+            )
+        )
+        .shadow(color: Color.black.opacity(0.24), radius: 12, x: 0, y: 5)
+        .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private var stageTimer: some View {
+        if phase == .recording, let recordingStartedAt {
+            TimelineView(.periodic(from: recordingStartedAt, by: 1)) { context in
+                let elapsed = max(0, Int(context.date.timeIntervalSince(recordingStartedAt)))
+                Text(String(format: "%d:%02d", elapsed / 60, elapsed % 60))
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Color.white.opacity(0.62))
+            }
+        } else {
+            Text(phaseLabel)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(Color.white.opacity(phase.isProcessing ? 0.68 : 0.38))
+        }
+    }
+
+    private var phaseLabel: String {
+        switch phase {
+        case .recording:
+            return "0:00"
+        case .transcribing:
+            return "ASR"
+        case .enhancing:
+            return "POLISH"
+        case .settled:
+            return "OK"
+        case .idle:
+            return "READY"
+        }
+    }
+
+    private var textureSwitcher: some View {
+        HStack(spacing: 2) {
+            ForEach(MatrixWaveTexture.allCases) { option in
+                Button {
+                    texture = option
+                } label: {
+                    Text(label(for: option))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(texture == option ? Color.white : Color.white.opacity(0.48))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(texture == option ? Color.white.opacity(0.14) : Color.clear)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(
+            Capsule(style: .continuous)
+                .fill(Color.white.opacity(0.05))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.5)
+                )
+        )
+    }
+
+    private func label(for option: MatrixWaveTexture) -> String {
+        switch option {
+        case .hybrid:
+            return String(localized: "Wave")
+        case .ascii:
+            return "ASCII"
+        case .dotMatrix:
+            return String(localized: "Matrix")
+        }
     }
 }

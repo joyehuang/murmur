@@ -11,11 +11,11 @@ struct MiniRecorderView<S: RecorderStateProvider & ObservableObject>: View {
 
     // MARK: - Layout Constants
 
-    private let controlBarHeight: CGFloat = 40
-    private let compactWidth: CGFloat = 224
-    private let expandedWidth: CGFloat = 300
+    private let controlBarHeight: CGFloat = 44
+    private let compactWidth: CGFloat = 256
+    private let expandedWidth: CGFloat = 312
     private let assistantWidth: CGFloat = 516
-    private let compactCornerRadius: CGFloat = AppTheme.Radius.xlarge
+    private let compactCornerRadius: CGFloat = 22
     private let expandedCornerRadius: CGFloat = AppTheme.Radius.large
 
     // true when live transcript is streaming in during recording
@@ -50,17 +50,14 @@ struct MiniRecorderView<S: RecorderStateProvider & ObservableObject>: View {
                     )
                 }
             }
-            .padding(.leading, 8)
-
-            Spacer(minLength: 0)
+            .padding(.leading, 9)
 
             RecorderStatusDisplay(
                 currentState: stateProvider.recordingState,
                 audioMeterProvider: recorder.audioMeterSnapshot,
                 recordingStartedAt: stateProvider.recordingStartedAt
             )
-
-            Spacer(minLength: 0)
+            .padding(.horizontal, 6)
 
             RecorderMurmurButton(buttonSize: 26)
                 .padding(.trailing, 4)
@@ -69,7 +66,7 @@ struct MiniRecorderView<S: RecorderStateProvider & ObservableObject>: View {
                 buttonSize: 26,
                 padding: EdgeInsets()
             )
-            .padding(.trailing, 8)
+            .padding(.trailing, 9)
         }
         .frame(height: controlBarHeight)
     }
@@ -105,12 +102,31 @@ struct MiniRecorderView<S: RecorderStateProvider & ObservableObject>: View {
             controlBar
         }
         .frame(width: hasAssistantResponse ? assistantWidth : (hasLiveTranscript ? expandedWidth : compactWidth))
-        .background(AppTheme.HUD.background)
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(red: 0.098, green: 0.098, blue: 0.112),
+                    Color(red: 0.055, green: 0.055, blue: 0.066),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
         .clipShape(capsuleShape)
         .overlay(
-            capsuleShape.strokeBorder(AppTheme.OnDark.fillStrong, lineWidth: 0.5)
+            capsuleShape.strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(0.18),
+                        Color.white.opacity(0.07),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 0.65
+            )
         )
-        .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
+        .shadow(color: .black.opacity(0.48), radius: 14, x: 0, y: 6)
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
         .animation(.easeInOut(duration: 0.3), value: hasLiveTranscript)
