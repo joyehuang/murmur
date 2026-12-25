@@ -203,6 +203,17 @@ enum BackupImporter {
         if let finishAndSendKey = general.finishAndSendKey.flatMap(FinishAndSendKey.init(rawValue:)) {
             UserDefaults.standard.set(finishAndSendKey.rawValue, forKey: FinishAndSendSettings.key)
         }
+        if let apps = general.returnToSendApps {
+            ReturnToSendSettings.apps = apps
+        }
+        if let enabled = general.isSpeechAttachmentEnabled {
+            UserDefaults.standard.set(enabled, forKey: SpeechAttachment.enabledKey)
+            ClipboardWatcher.shared.refresh()
+        }
+        if let enabled = general.isAgentAskEnabled {
+            UserDefaults.standard.set(enabled, forKey: AgentAskCenter.enabledKey)
+            AgentAskCenter.shared.refresh()
+        }
         if let autoLearnEnabled = general.isAutoLearnDictionaryEnabled {
             UserDefaults.standard.set(autoLearnEnabled, forKey: AutoLearnSettings.isEnabledKey)
         }

@@ -8,8 +8,10 @@ struct TranscriptionServerTiming: Equatable, Sendable {
     var polishMode: String? = nil
     /// Set when the server tried to polish and fell back to the raw transcript.
     var polishError: String? = nil
+    /// Where the user's post-transcribe script sent the text: `paste`, `murmur` or `none`.
+    var hookRoute: String? = nil
 
-    var isEmpty: Bool { asrMs == nil && polishMs == nil && polishMode == nil }
+    var isEmpty: Bool { asrMs == nil && polishMs == nil && polishMode == nil && hookRoute == nil }
 }
 
 /// Hands server timings from the transcription service back to whoever saves the `Transcription`,

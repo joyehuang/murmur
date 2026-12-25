@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from murmur_export import MurmurExportManager, build_router
+from murmur_export import MurmurExportManager, build_router, format_murmur_markdown_entry
 from murmurs_store import MurmurStore
 
 
@@ -323,3 +323,10 @@ def test_export_config_router_blocks_guest_role(env_setup):
     assert client.get("/v1/murmurs/export/config").status_code == 403
     assert client.put("/v1/murmurs/export/config", json={"markdown": {"enabled": False}}).status_code == 403
     assert client.post("/v1/murmurs/export/webhook/test", json={}).status_code == 403
+
+
+def test_markdown_quotes_what_was_selected_and_copied():
+    murmur = {"id": "m_1", "ts": "2026-12-26T10:00:00+11:00", "polished_text": "查一下这个", "tag": "待办",
+              "selection": "Traceback:\n\n  KeyError", "clipboard": "https://example.com"}
+    entry = format_murmur_markdown_entry(murmur)[2]
+    assert "查一下这个\n\n> **选中**\n> Traceback:\n>\n>   KeyError\n\n> **剪贴板**\n> https://example.com\n\n<!--" in entry

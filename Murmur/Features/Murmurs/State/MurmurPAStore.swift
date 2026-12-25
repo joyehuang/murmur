@@ -157,5 +157,6 @@ final class MurmurPAStore: ObservableObject {
             }
         }()
         return "\(HandoffAgent.name)，\(ask)（碎碎念 · \(murmur.kind.handoffLabel) · \(stamp)）：\n\(murmur.text)"
+            + MurmurExportConfig.quotedContext(of: murmur)
     }
 }

@@ -39,6 +39,8 @@ enum AppDefaults {
             "restoreClipboardAfterPaste": true,
             "clipboardRestoreDelay": 2.0,
             SmartPunctuation.settingsKey: false,
+            SpeechAttachment.enabledKey: false,
+            AgentAskCenter.enabledKey: true,
             "useAppleScriptPaste": false,
 
             // Audio & Media

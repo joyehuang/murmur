@@ -193,6 +193,7 @@ class MurmurEngine: NSObject, ObservableObject {
             // Stopping the hardware suspends. Keep all inputs tied to this recording
             // before cancellation or a new recording can replace the shared state.
             let audioURL = recordedFile
+            ClipboardWatcher.shared.recordingDidStop()
             let contextStore = activeRecordingContextStore
             let contextCaptureTasks = activeRecordingContextTasks
             let session = currentSession
@@ -280,6 +281,8 @@ class MurmurEngine: NSObject, ObservableObject {
                 assistantSession.reset()
             }
             MurmurCaptureState.shared.recordingWillStart()
+            AgentAskCenter.shared.recordingWillStart(
+                canAnswer: !recordingUseCase.isAssistantFollowUp && !MurmurCaptureState.shared.isArmed)
 
             let startID = UUID()
             let permanentURL = recordingsDirectory.appendingPathComponent("\(UUID().uuidString).wav")
@@ -663,22 +666,25 @@ class MurmurEngine: NSObject, ObservableObject {
         let store = activeRecordingContextStore
         let captures = activeRecordingContextTasks
         let requestContext = configuration.requestContext
-        Task { @MainActor [weak stream] in
-            if let captures {
-                await captures.inlineEditCapture.value
-                await captures.windowTitleCapture.value
-            }
+        let sendContext = { @MainActor [weak stream, weak store] in
             guard let stream else { return }
             stream.setContext(
                 OpenAICompatibleTranscriptionService.localServerFields(
-                    for: requestContext.withSnapshot(store?.snapshot)))
+                    for: requestContext.withSnapshot(store?.snapshot.forRequest)))
+        }
+        Task { @MainActor in
+            if let captures {
+                await captures.inlineEditCapture.value
+                await captures.windowTitleCapture.value
+                await captures.selectionCapture.value
+            }
+            sendContext()
+            store?.onAttachmentChange = sendContext
 
             if let captures {
                 await captures.screenCapture.value
                 guard store?.snapshot.screenText != nil else { return }
-                stream.setContext(
-                    OpenAICompatibleTranscriptionService.localServerFields(
-                        for: requestContext.withSnapshot(store?.snapshot)))
+                sendContext()
             }
         }
         return stream

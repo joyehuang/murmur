@@ -291,6 +291,7 @@ class CursorPaster {
                 return
             }
             pasteboard.clearContents()
+            defer { ClipboardWatcher.shared.ignoreCurrentContents() }
             if !savedContents.isEmpty, !pasteboard.writeObjects(pasteboardItems(from: savedContents)) {
                 logger.error("Clipboard restore failed id=\(sessionID, privacy: .public)")
                 return

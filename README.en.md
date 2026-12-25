@@ -106,7 +106,9 @@ Enter `python3 ~/bin/murmur-ingest.py` as the command. For SSH, also enter `user
 
 **Your agent can look things up itself.** Run `./murmur-mcp install` in `server`, and Claude Code, Codex, Cursor and Pi can search your murmurs, list recent dictations and teach Murmur words over [MCP](server/README.md#mcp-let-your-agent-look-things-up). `--dry-run` shows which files would change.
 
-You can also [run your own script before pasting](server/README.md#your-own-script-before-pasting), or [let agents ask you](integrations/README.md). For the latter, only the server and the hooks exist so far; the window in the app is still being built.
+You can also [run your own script before pasting](server/README.md#your-own-script-before-pasting), or [let agents ask you](integrations/README.md): when an agent is done or needs a permission, its question appears at the top of the screen, and you hold your recording shortcut and speak the answer. The panel never speaks and never takes the focus.
+
+So that your agent knows what "this" is in "look into this error", turn on **Attach Selected and Copied Text** in **Settings → Context & Agents** (off by default). The text you have selected, and what you copied up to 3 seconds before or while speaking, then helps with spelling and is saved and sent along with murmurs.
 
 ## How it fits together
 
@@ -141,7 +143,7 @@ You can also [run your own script before pasting](server/README.md#your-own-scri
 - With `SPECULATIVE_POLISH=1` on the server (off by default), text is sent for cleanup at pauses, so a recording you cancel may already have left your Mac.
 - Murmurs leave your Mac if you turn on a webhook or SSH handoff. A webhook token is also saved in `~/personal-input/settings.json` when the server runs.
 - If you install the MCP server, the murmurs and dictations your agent looks up go to its model provider.
-- Selected or copied text is stored only if it was sent along with a murmur.
+- Selected and copied text is not attached unless you turn it on. It then goes to the cleanup provider with your dictation, and is stored and sent along with murmurs. Password fields and clipboard contents marked as private are never read.
 - API keys are stored in the Keychain. `make local` builds keep them in a file only you can read, because the Keychain needs a paid signing identity.
 - The server has no login and listens on `127.0.0.1` only. Put authentication in front of it before you expose it.
 

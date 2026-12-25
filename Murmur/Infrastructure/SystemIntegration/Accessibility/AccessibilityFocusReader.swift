@@ -25,6 +25,12 @@ enum AccessibilityFocusReader {
         return nil
     }
 
+    /// Password fields and other contents an app declares protected.
+    static func isProtected(_ element: AXUIElement) -> Bool {
+        stringAttribute(kAXSubroleAttribute as CFString, from: element) == kAXSecureTextFieldSubrole
+            || boolAttribute("AXProtectedContent" as CFString, from: element) == true
+    }
+
     static func processID(of element: AXUIElement) -> pid_t? {
         var processID: pid_t = 0
         guard AXUIElementGetPid(element, &processID) == .success else { return nil }

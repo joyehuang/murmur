@@ -128,6 +128,8 @@ struct MurmurExportConfig: Codable, Equatable, Sendable {
             "active_app": murmur.app ?? "",
             "event": event,
         ]
+        if let selection = murmur.selection { payload["selection"] = selection }
+        if let clipboard = murmur.clipboard { payload["clipboard"] = clipboard }
         if test {
             payload["test"] = true
         }
@@ -168,8 +170,17 @@ struct MurmurExportConfig: Codable, Equatable, Sendable {
 
         let device = murmur.device ?? "mac"
         let metaComment = "<!-- murmur_id: \(murmur.id) | device: \(device) -->"
-        let entry = "\(heading)\n\n\(murmur.text)\n\n\(metaComment)\n\n"
+        let entry = "\(heading)\n\n\(murmur.text)\(quotedContext(of: murmur))\n\n\(metaComment)\n\n"
         return (filename, header, entry)
+    }
+
+    /// Selected and copied text as Markdown quotes, in the same form as the server writes them.
+    static func quotedContext(of murmur: Murmur) -> String {
+        [("选中", murmur.selection), ("剪贴板", murmur.clipboard)].reduce(into: "") { result, part in
+            guard let text = part.1, !text.isEmpty else { return }
+            let lines = text.components(separatedBy: .newlines).map { $0.isEmpty ? ">" : "> \($0)" }
+            result += "\n\n> **\(part.0)**\n" + lines.joined(separator: "\n")
+        }
     }
 
     /// Writes or appends a murmur into `directory` idempotently (skipping if `murmur_id` already exists).

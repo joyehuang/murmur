@@ -29,6 +29,22 @@ struct MurmurDatabaseTests {
         #expect(items.first?.id == "m_449")
     }
 
+    @Test func attachedTextSurvivesAnAnswerFromAServerThatDoesNotKnowIt() throws {
+        let database = try MurmurDatabase(url: url)
+        var spoken = local("look into this error")
+        spoken.selection = "TypeError: x is undefined"
+        spoken.clipboard = "log.txt"
+        try database.apply([spoken], tombstones: [])
+        try database.apply([murmur("m_9", "look into this error", clientID: "m_local_1")], tombstones: [])
+
+        let saved = try #require(try database.visible().first)
+        #expect(saved.selection == "TypeError: x is undefined")
+        #expect(saved.clipboard == "log.txt")
+        #expect(MurmurExportConfig.webhookPayload(for: saved)["selection"] as? String == saved.selection)
+        #expect(MurmurExportConfig.quotedContext(of: saved)
+            == "\n\n> **选中**\n> TypeError: x is undefined\n\n> **剪贴板**\n> log.txt")
+    }
+
     @Test func murmursTheServerNoLongerListsAreKept() throws {
         let database = try MurmurDatabase(url: url)
         try database.apply([murmur("m_1", "one"), murmur("m_2", "two")], tombstones: [])

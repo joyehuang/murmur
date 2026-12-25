@@ -188,6 +188,9 @@ class ImportExportService {
             pasteMethod: PasteMethod.current().rawValue,
             smartPunctuationEnabled: UserDefaults.standard.bool(forKey: SmartPunctuation.settingsKey),
             finishAndSendKey: FinishAndSendSettings.selectedKey.rawValue,
+            returnToSendApps: ReturnToSendSettings.apps,
+            isSpeechAttachmentEnabled: SpeechAttachment.isEnabled,
+            isAgentAskEnabled: UserDefaults.standard.bool(forKey: AgentAskCenter.enabledKey),
             isAutoLearnDictionaryEnabled: AutoLearnSettings.isEnabled,
             autoLearnMinimumCorrections: AutoLearnSettings.minimumCorrections,
             autoLearnAIReviewMode: AutoLearnSettings.aiReviewMode.rawValue

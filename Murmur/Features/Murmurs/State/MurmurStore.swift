@@ -86,7 +86,8 @@ final class MurmurStore: ObservableObject {
     /// Records a murmur immediately in memory and persists it off the main thread; the server syncs afterwards.
     @discardableResult
     func add(
-        text: String, raw: String? = nil, source: String, app: String? = nil, durationMs: Int? = nil, at date: Date = Date()
+        text: String, raw: String? = nil, source: String, app: String? = nil, durationMs: Int? = nil,
+        attachment: SpeechAttachment = SpeechAttachment(), at date: Date = Date()
     ) -> Murmur? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -104,7 +105,9 @@ final class MurmurStore: ObservableObject {
             app: app,
             durationMs: durationMs,
             device: "mac",
-            synced: false
+            synced: false,
+            selection: attachment.selection,
+            clipboard: attachment.clipboard
         )
         applyOptimistic { current in
             current.append(murmur)

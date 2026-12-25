@@ -172,6 +172,9 @@ struct MurmurApp: App {
         appDelegate.menuBarManager = menuBarManager
         appDelegate.engine = engine
 
+        ClipboardWatcher.shared.refresh()
+        AgentAskCenter.shared.start(recordingState: engine.$recordingState.eraseToAnyPublisher())
+
         // Ensure no lingering recording state from previous runs
         Task {
             await recorderUIManager.resetOnLaunch()

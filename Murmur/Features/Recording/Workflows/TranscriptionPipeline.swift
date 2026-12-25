@@ -80,6 +80,8 @@ class TranscriptionPipeline {
         var responseConfig: EnhancementRuntimeConfiguration?
         /// Selection context captured at recording start; a non-empty selection means an inline re-dictation.
         var inlineEditContext: InlineEditContext?
+        var attachment = SpeechAttachment()
+        var hookRoute: String?
 
         func finishCanceledTranscription() async {
             vocabularyPreparation.finish()
@@ -116,8 +118,9 @@ class TranscriptionPipeline {
             let transcriptionVocabulary = vocabularyPreparation.current
             let transcriptionStart = Date()
             var text: String
-            let capturedSnapshot = recordingContextSnapshot()
+            let capturedSnapshot = recordingContextSnapshot()?.forRequest
             inlineEditContext = capturedSnapshot?.inlineEditContext
+            attachment = capturedSnapshot?.attachment ?? attachment
             if let session {
                 text = try await session.transcribe(audioURL: audioURL, vocabulary: transcriptionVocabulary)
             } else {
@@ -132,6 +135,7 @@ class TranscriptionPipeline {
             }
             let vocabulary = vocabularyPreparation.finish()
             let serverTiming = TranscriptionServerTimings.shared.take(for: audioURL)
+            hookRoute = serverTiming?.hookRoute
             let modelOutput = text
             text = TranscriptionOutputFilter.filter(text, language: transcriptionConfiguration.language)
             let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
@@ -386,7 +390,9 @@ class TranscriptionPipeline {
                 responseError: responseError,
                 isAssistantFollowUp: assistant.isFollowUp,
                 sendAfterPaste: sendAfterPaste,
-                inlineEditContext: inlineEditContext
+                inlineEditContext: inlineEditContext,
+                attachment: attachment,
+                hookRoute: hookRoute
             ),
             actions: TranscriptionDelivery.Actions(
                 setState: onStateChange,

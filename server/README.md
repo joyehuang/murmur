@@ -100,7 +100,7 @@ Put an executable at `~/.config/murmur/hooks/post-transcribe`. It runs after eac
 }
 ```
 
-`mode` is `dictation` or `murmur`. `store` is false for test requests that should leave no trace. Print the new text, or JSON with `text`, `route` or both:
+`selection` and `clipboard` are what the app attached, if the user turned that on. They also help clean-up to spell names and code. `mode` is `dictation` or `murmur`. `store` is false for test requests that should leave no trace. Print the new text, or JSON with `text`, `route` or both:
 
 | `route` | Effect |
 | --- | --- |

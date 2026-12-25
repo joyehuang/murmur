@@ -157,6 +157,9 @@ struct SettingsView: View {
                 }
                 .searchAnchor(.autoSend)
 
+                ReturnToSendRow()
+                    .searchAnchor(.returnToSend)
+
                 ExpandableSettingsRow(
                     isExpanded: $isRestoreClipboardExpanded,
                     isEnabled: $restoreClipboardAfterPaste,
@@ -275,6 +278,8 @@ struct SettingsView: View {
                 }
                 .searchAnchor(.resetOnboarding)
             }
+
+            AgentSettingsSection()
 
             MurmursExportSettingsSection()
 

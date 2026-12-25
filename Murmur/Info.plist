@@ -42,6 +42,8 @@
 	<string>Murmur needs screen recording access to understand context from your screen for improved transcription accuracy.</string>
 	<key>MurmurDataFolder</key>
 	<string>$(MURMUR_BUNDLE_ID)</string>
+	<key>MurmurSourceFolder</key>
+	<string>$(SRCROOT)</string>
 	<key>MurmurSupportFolder</key>
 	<string>$(MURMUR_SUPPORT_FOLDER)</string>
 </dict>

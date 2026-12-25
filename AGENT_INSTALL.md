@@ -273,9 +273,12 @@ Only configure these if the user asks to wire murmurs into their own Agent. Sett
        "tags": ["想法"],
        "source": "voice",
        "active_app": "Notes",
-       "event": "murmur.created"
+       "event": "murmur.created",
+       "selection": "TypeError: x is undefined",
+       "clipboard": "https://example.com/issues/42"
      }
      ```
+   - `selection` and `clipboard` are present only if the user turned on **Settings → Context & Agents → Attach Selected and Copied Text** (off by default) and there was something to attach. This sends more text to the cleanup provider and the webhook, so ask before suggesting it.
    - Any `2xx` response counts as delivered. Verify with **Send Test** in Settings.
 
 2. **Markdown Folder (no server required — fires on every new murmur)**
@@ -292,6 +295,31 @@ Only configure these if the user asks to wire murmurs into their own Agent. Sett
        -H 'Content-Type: application/json' \
        -d '{"wrong": "REPL", "right": "repo"}'
      ```
+
+5. **MCP: Let Your Agent Search Murmurs and Dictations (requires local server)**
+   ```bash
+   cd ~/murmur/server
+   ./murmur-mcp install --dry-run   # shows which config files would change; show this to the user first
+   ./murmur-mcp install             # Claude Code, Codex, Cursor and Pi, if installed
+   ```
+   - The old file is kept next to the new one as `*.before-murmur`. Restart the agent afterwards.
+   - Tell the user before installing: what the agent looks up, including recent dictations from any app, goes to its model provider.
+
+6. **Script Before Pasting (requires local server)**
+   - Put an executable at `~/.config/murmur/hooks/post-transcribe` and run `chmod +x` on it. It gets one JSON object on `stdin` and prints the new text, or JSON with `text` and `route` (`paste`, `murmur` or `none`). Format: [server/README.md](server/README.md#your-own-script-before-pasting).
+   - Verify: `curl -fsS http://127.0.0.1:8765/health` shows `"post_transcribe_hook": true`.
+   - It runs on every dictation. Never replace an existing script without asking.
+
+7. **Ask the User by Voice (requires local server and the app)**
+   - When the agent is done or needs a permission, Murmur shows its question at the top of the screen. The user holds the recording shortcut and speaks; the agent gets the text.
+   - **Claude Code:** merge the hooks the user wants from [integrations/claude-code/settings.example.json](integrations/claude-code/settings.example.json) into `hooks` in `~/.claude/settings.json`, and use the absolute path of `integrations/claude-code/murmur-ask`. With the `Stop` hook the terminal waits up to 120 s for an answer, so ask which events the user wants.
+   - **Pi:** `cp integrations/pi/murmur-ask.ts ~/.pi/agent/extensions/`
+   - **Any other agent, and a quick test:**
+     ```bash
+     curl -sS http://127.0.0.1:8765/v1/agent/ask \
+       -d '{"agent": "setup", "message": "Can you see this question?", "wait_sec": 25}'
+     ```
+     The answer is in `reply` once `status` is `answered`. If nothing appears, check **Settings → Context & Agents → Answer Agents by Voice**.
 
 ### Security & Privacy Reminders
 

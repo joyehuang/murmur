@@ -480,6 +480,9 @@ private struct MurmurRow: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
 
+                if let selection = murmur.selection { contextQuote(selection, systemImage: "text.cursor") }
+                if let clipboard = murmur.clipboard { contextQuote(clipboard, systemImage: "doc.on.clipboard") }
+
                 HStack(spacing: 8) {
                     MurmurKindCapsule(kind: murmur.kind)
                     SourceDeviceBadge(device: murmur.origin)
@@ -522,6 +525,24 @@ private struct MurmurRow: View {
         .onHover { isHovered = $0 }
         .contextMenu { contextMenuItems(status: status) }
         .help(murmur.raw.map { Text(String(localized: "Original: \($0)", comment: "Tooltip with the murmur's raw transcript")) } ?? Text(verbatim: ""))
+    }
+
+    /// What was selected or copied when it was said.
+    private func contextQuote(_ text: String, systemImage: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            AppIcon(systemImage, size: 11, tint: AppIconTint.neutral)
+            Text(verbatim: text)
+                .font(.callout)
+                .foregroundStyle(AppTheme.Text.secondary)
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .textSelection(.enabled)
+        }
+        .padding(.leading, 8)
+        .overlay(alignment: .leading) {
+            Capsule().fill(AppTheme.Border.control).frame(width: 2)
+        }
+        .help(Text(verbatim: text))
     }
 
     // MARK: Actions

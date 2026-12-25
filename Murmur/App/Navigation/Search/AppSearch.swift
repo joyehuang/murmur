@@ -180,6 +180,7 @@ enum AppSearchIndex {
         let pasting = String(localized: "Pasting")
         let interface = String(localized: "Interface")
         let general = String(localized: "General")
+        let agents = String(localized: "Context & Agents")
         let backup = String(localized: "Backup")
         return [
             Entry(String(localized: "Primary Shortcut"), shortcuts, .settings, "hotkey keyboard key record recording push to talk hold toggle", anchor: .primaryShortcut),
@@ -189,6 +190,7 @@ enum AppSearchIndex {
             Entry(String(localized: "Retry Last Transcription"), additional, .settings, "hotkey keyboard key shortcut redo again", anchor: .retryLastTranscription),
             Entry(String(localized: "Cancel Recording"), additional, .settings, "hotkey keyboard key shortcut escape esc stop", anchor: .cancelRecording),
             Entry(String(localized: "Auto Send"), pasting, .settings, "enter return submit send press", anchor: .autoSend),
+            Entry(String(localized: "Press Return After Pasting"), pasting, .settings, "enter auto send submit per app terminal ghostty warp chat", anchor: .returnToSend),
             Entry(String(localized: "Keep Clipboard Content"), pasting, .settings, "copy clipboard restore delay after paste", anchor: .keepClipboardContent),
             Entry(String(localized: "Smart Punctuation"), pasting, .settings, "punctuation quotes dashes", anchor: .smartPunctuation),
             Entry(String(localized: "Paste Method"), pasting, .settings, "insert type typing output", anchor: .pasteMethod),
@@ -199,6 +201,10 @@ enum AppSearchIndex {
             Entry(String(localized: "Hide Dock Icon"), general, .settings, "menu bar only dock", anchor: .hideDockIcon),
             Entry(String(localized: "Launch at Login"), general, .settings, "startup open login boot", anchor: .launchAtLogin),
             Entry(String(localized: "Setup Guide"), general, .settings, "introduction welcome onboarding permissions reset", anchor: .resetOnboarding),
+            Entry(String(localized: "Attach Selected and Copied Text"), agents, .settings, "selection clipboard context privacy webhook", anchor: .attachContext),
+            Entry(String(localized: "Answer Agents by Voice"), agents, .settings, "agent question permission claude code codex pi hook ask reply", anchor: .agentQuestions),
+            Entry(String(localized: "Let Agents Search Murmur (MCP)"), agents, .settings, "mcp install claude codex cursor pi", anchor: .agentMCP),
+            Entry(String(localized: "Your Own Script Before Pasting"), agents, .settings, "hook post-transcribe script", anchor: .postTranscribeScript),
             Entry(String(localized: "Murmurs & Integrations"), String(localized: "Murmurs & Integrations"), .settings, "murmur murmurs 碎碎念 export markdown obsidian vault webhook post bearer token ssh cli agent handoff prompt copy claude codex openclaw pi", anchor: .murmursExport),
             Entry(String(localized: "Export Settings"), backup, .settings, "backup save export", anchor: .exportSettings),
             Entry(String(localized: "Import Settings"), backup, .settings, "backup restore import", anchor: .importSettings),

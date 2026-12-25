@@ -1,6 +1,8 @@
 # Agent hooks
 
-When your coding agent is done or needs a permission, these hooks ask you through the [Murmur server](../server/README.md#agents-that-ask-you) and hand your spoken answer back. They need a Murmur app that shows agent questions. Without the server, without an answer, or if you type instead, the agent goes on as usual.
+When your coding agent is done or needs a permission, these hooks ask you through the [Murmur server](../server/README.md#agents-that-ask-you) and hand your spoken answer back. The question appears at the top of the screen: hold your recording shortcut and speak. **Allow** and **Deny** are buttons too, and **Paste Instead** turns the recording back into a normal dictation. You can switch the panel off in **Settings → Context & Agents**.
+
+Without the server, without an answer, or if you type instead, the agent goes on as usual.
 
 **Your agent acts on what Murmur understood.** For a permission, only a plain yes allows; anything else denies and passes your words on.
 

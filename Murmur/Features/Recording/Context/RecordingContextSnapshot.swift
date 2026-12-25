@@ -11,6 +11,16 @@ struct RecordingContextSnapshot {
     var focusedAppBundleID: String?
     /// Focused window title (AX, no screenshot) — a cheap per-utterance context hint for the local PA lexicon.
     var windowTitle: String?
+    var attachment = SpeechAttachment()
+
+    /// For a request. A murmur or an answer to an agent does not go into the focused field, so it edits nothing there.
+    @MainActor
+    var forRequest: RecordingContextSnapshot {
+        guard MurmurCaptureState.shared.isArmed || AgentAskCenter.shared.isAnswering else { return self }
+        var copy = self
+        copy.inlineEditContext = nil
+        return copy
+    }
 }
 
 extension TranscriptionRequestContext {
@@ -18,6 +28,7 @@ extension TranscriptionRequestContext {
         withInlineEdit(snapshot?.inlineEditContext)
             .withFocusedApp(name: snapshot?.focusedAppName, bundleID: snapshot?.focusedAppBundleID)
             .withScreenContext(windowTitle: snapshot?.windowTitle, screenText: snapshot?.screenText)
+            .withAttachment(snapshot?.attachment ?? SpeechAttachment())
     }
 }
 
@@ -26,6 +37,8 @@ final class RecordingContextSnapshotStore {
     private(set) var snapshot = RecordingContextSnapshot()
     private(set) var language: String?
     let vocabularyPreparation: RecordingVocabularyPreparation
+    /// Called when something is copied during the recording.
+    var onAttachmentChange: (() -> Void)?
 
     init(savedVocabulary: RecordingVocabulary) {
         vocabularyPreparation = RecordingVocabularyPreparation(savedVocabulary: savedVocabulary)
@@ -40,6 +53,15 @@ final class RecordingContextSnapshotStore {
 
     func updateClipboardText(_ text: String?) {
         snapshot.clipboardText = Self.normalized(text)
+    }
+
+    func updateAttachedSelection(_ text: String?) {
+        snapshot.attachment = SpeechAttachment(selection: text, clipboard: snapshot.attachment.clipboard)
+    }
+
+    func updateAttachedClipboard(_ text: String?) {
+        snapshot.attachment = SpeechAttachment(selection: snapshot.attachment.selection, clipboard: text)
+        onAttachmentChange?()
     }
 
     func updateInlineEditContext(_ context: InlineEditContext?) {
@@ -73,11 +95,13 @@ struct RecordingContextCaptureTasks {
     let inlineEditCapture: Task<Void, Never>
     let windowTitleCapture: Task<Void, Never>
     let screenCapture: Task<Void, Never>
+    let selectionCapture: Task<Void, Never>
 
     func cancelAll() {
         inlineEditCapture.cancel()
         windowTitleCapture.cancel()
         screenCapture.cancel()
+        selectionCapture.cancel()
     }
 }
 
@@ -95,6 +119,7 @@ enum RecordingContextCaptureService {
         // Capture focused foreground app synchronously (in-memory, zero permission, zero latency)
         let frontApp = NSWorkspace.shared.frontmostApplication
         let frontmostPID = frontApp?.processIdentifier
+        let isTerminal = TerminalApps.contains(frontApp?.bundleIdentifier)
         if let frontApp {
             let bundleID = frontApp.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
             if bundleID != Bundle.main.bundleIdentifier {
@@ -104,6 +129,13 @@ enum RecordingContextCaptureService {
                     bundleID: bundleID
                 )
             }
+        }
+        ClipboardWatcher.shared.recordingDidStart(store)
+        let selectionCapture = Task { @MainActor in
+            guard SpeechAttachment.isEnabled, let processID = frontmostPID else { return }
+            let text = await SelectedTextService.readSelection(processID: processID)
+            guard !Task.isCancelled else { return }
+            store.updateAttachedSelection(text)
         }
         let screenCapture = Task { @MainActor in
             guard CGPreflightScreenCaptureAccess() else {
@@ -122,6 +154,7 @@ enum RecordingContextCaptureService {
         let inlineEditCapture = Task { @MainActor in
             guard let processID = frontmostPID,
                 processID != ProcessInfo.processInfo.processIdentifier,
+                !isTerminal,
                 !Task.isCancelled
             else { return }
             let context = await InlineEditContextReader.read(processID: processID)
@@ -142,7 +175,8 @@ enum RecordingContextCaptureService {
         return RecordingContextCaptureTasks(
             inlineEditCapture: inlineEditCapture,
             windowTitleCapture: windowTitleCapture,
-            screenCapture: screenCapture
+            screenCapture: screenCapture,
+            selectionCapture: selectionCapture
         )
     }
 }

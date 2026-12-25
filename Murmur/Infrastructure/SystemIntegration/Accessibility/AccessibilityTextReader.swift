@@ -92,6 +92,16 @@ final class AccessibilityTextReader {
         return canRead ? readings : []
     }
 
+    /// Runs `body` with web accessibility on. Nil if the app does not have it.
+    func withWebAccessibility<T>(processID: pid_t, _ body: () -> T?) -> T? {
+        let app = AXUIElementCreateApplication(processID)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
+        enableWebAccessibilityIfNeeded(processID: processID, appElement: app)
+        guard webAccessibilityProcesses.contains(processID) else { return nil }
+        defer { restoreWebAccessibility(processID: processID, appElement: app) }
+        return body()
+    }
+
     func restoreWebAccessibility(processID: pid_t, appElement: AXUIElement) {
         guard webAccessibilityProcesses.remove(processID) != nil else { return }
         AccessibilityWebAccess.shared.release(processID: processID) { previous in

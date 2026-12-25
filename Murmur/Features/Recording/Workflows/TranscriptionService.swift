@@ -15,6 +15,8 @@ struct TranscriptionRequestContext {
     /// server-side — used to pick per-utterance lexicon hints).
     var windowTitle: String? = nil
     var screenContext: String? = nil
+    /// Selected and copied text, if the user allows it (local Murmur server only).
+    var attachment = SpeechAttachment()
     /// The `LiveDictationStream` of this recording (local Murmur server only).
     var liveSessionID: String? = nil
 
@@ -52,6 +54,12 @@ struct TranscriptionRequestContext {
         return context
     }
 
+    func withAttachment(_ attachment: SpeechAttachment) -> TranscriptionRequestContext {
+        var context = self
+        context.attachment = attachment
+        return context
+    }
+
     func withLiveSession(_ id: String?) -> TranscriptionRequestContext {
         var context = self
         context.liveSessionID = id
@@ -68,6 +76,7 @@ struct TranscriptionRequestContext {
                 focusedAppBundleID: focusedAppBundleID,
                 windowTitle: windowTitle,
                 screenContext: screenContext,
+                attachment: attachment,
                 liveSessionID: liveSessionID)
         }
 

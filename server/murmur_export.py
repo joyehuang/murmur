@@ -133,6 +133,10 @@ def format_murmur_markdown_entry(murmur: dict[str, Any], *, file_mode: str = "da
     meta_comment = f"<!-- {' | '.join(meta_parts)} -->" if meta_parts else ""
 
     lines = [heading, "", text]
+    for label, key in (("选中", "selection"), ("剪贴板", "clipboard")):
+        context = _clean_str(murmur.get(key))
+        if context:
+            lines.extend(["", f"> **{label}**", *(f"> {line}".rstrip() for line in context.splitlines())])
     if meta_comment:
         lines.extend(["", meta_comment])
     entry = "\n".join(lines) + "\n\n"

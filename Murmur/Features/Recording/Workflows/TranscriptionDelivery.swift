@@ -15,6 +15,9 @@ final class TranscriptionDelivery {
         let isAssistantFollowUp: Bool
         let sendAfterPaste: Bool
         let inlineEditContext: InlineEditContext?
+        let attachment: SpeechAttachment
+        /// Set when the user's post-transcribe script decided where the text goes.
+        let hookRoute: String?
 
         init(
             transcription: Transcription,
@@ -24,7 +27,9 @@ final class TranscriptionDelivery {
             responseError: String?,
             isAssistantFollowUp: Bool,
             sendAfterPaste: Bool,
-            inlineEditContext: InlineEditContext? = nil
+            inlineEditContext: InlineEditContext? = nil,
+            attachment: SpeechAttachment = SpeechAttachment(),
+            hookRoute: String? = nil
         ) {
             self.transcription = transcription
             self.text = text
@@ -34,6 +39,8 @@ final class TranscriptionDelivery {
             self.isAssistantFollowUp = isAssistantFollowUp
             self.sendAfterPaste = sendAfterPaste
             self.inlineEditContext = inlineEditContext
+            self.attachment = attachment
+            self.hookRoute = hookRoute
         }
     }
 
@@ -62,6 +69,19 @@ final class TranscriptionDelivery {
         // Murmur mode: keep it, never paste. Only when the user marked this recording.
         if MurmurCaptureState.shared.consume() {
             await deliverMurmur(request, actions: actions)
+            return nil
+        }
+
+        if let ask = AgentAskCenter.shared.takeAnswering() {
+            actions.setState(.idle)
+            SoundManager.shared.playStopSound()
+            await actions.dismiss()
+            AgentAskCenter.shared.answer(ask, with: request.text ?? "")
+            return nil
+        }
+
+        if let route = request.hookRoute, route != "paste" {
+            await finishRoutedByScript(route, actions: actions)
             return nil
         }
 
@@ -103,6 +123,21 @@ final class TranscriptionDelivery {
         await actions.sendFollowUp(text, item.transcription)
     }
 
+    /// The user's script kept the text from being pasted: the server saved it as a murmur, or the script used it.
+    private func finishRoutedByScript(_ route: String, actions: Actions) async {
+        actions.setState(.idle)
+        SoundManager.shared.playStopSound()
+        await actions.dismiss()
+        if route == "murmur" {
+            NotificationManager.shared.showNotification(
+                title: String(localized: "Your script saved this to Murmurs"), type: .success, duration: 2.0)
+            Task { await MurmurStore.shared.refresh() }
+        } else {
+            NotificationManager.shared.showNotification(
+                title: String(localized: "Handled by your script"), type: .success, duration: 1.5)
+        }
+    }
+
     private func deliverMurmur(_ item: Request, actions: Actions) async {
         actions.setState(.idle)
         SoundManager.shared.playStopSound()
@@ -119,7 +154,8 @@ final class TranscriptionDelivery {
             raw: raw,
             source: "voice",
             app: Self.frontmostTargetApp()?.name,
-            durationMs: duration > 0 ? Int(duration * 1000) : nil
+            durationMs: duration > 0 ? Int(duration * 1000) : nil,
+            attachment: item.attachment
         )
         guard saved != nil else { return }
         logger.notice("Murmur captured chars=\(text.count, privacy: .public)")
@@ -271,6 +307,12 @@ final class TranscriptionDelivery {
 
         // Read once, right before pasting: the app in front is the one receiving the text.
         let targetApp = Self.frontmostTargetApp()
+        let sendKey = ReturnToSendSettings.sendKey(
+            chosen: sendKey,
+            bundleID: targetApp?.bundleID,
+            isInlineEdit: inlineEditContext?.isInlineEdit == true,
+            apps: ReturnToSendSettings.apps
+        )
         let pasteTask = CursorPaster.startPasteAtCursor(pastedText, sendKey: sendKey)
 
         Task { @MainActor in
@@ -280,6 +322,11 @@ final class TranscriptionDelivery {
                 try? await Task.sleep(nanoseconds: 150_000_000)
                 if let generation = pasteOutcome.autoLearnGeneration {
                     await AutoLearnService.shared.cancelForAutoSend(generation: generation)
+                }
+                // Return in another app could send or run something there.
+                guard Self.frontmostTargetApp()?.bundleID == targetApp?.bundleID else {
+                    logger.notice("Send key skipped: another app came to the front")
+                    return
                 }
                 CursorPaster.performSendKey(sendKey)
             }

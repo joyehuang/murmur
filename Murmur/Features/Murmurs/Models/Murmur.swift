@@ -18,6 +18,9 @@ struct Murmur: Identifiable, Hashable, Codable, Sendable {
     var synced: Bool
     /// Backend `source_device` (`mac` / `iphone`); nil for older items, which fall back to `device`.
     var sourceDevice: String? = nil
+    /// What was selected or copied when it was said.
+    var selection: String? = nil
+    var clipboard: String? = nil
 
     var origin: SourceDevice { SourceDevice(serverValue: sourceDevice ?? device) }
 
@@ -34,7 +37,7 @@ extension Murmur {
     /// Whether every word of `query` occurs in the text, the original, the app or the tag. Ignores case,
     /// accents and full-width forms.
     func matches(_ query: String) -> Bool {
-        let fields = [text, raw, app, kind.title, kind.handoffLabel].compactMap { $0 }
+        let fields = [text, raw, app, selection, clipboard, kind.title, kind.handoffLabel].compactMap { $0 }
         return query.split(whereSeparator: \.isWhitespace).allSatisfy { word in
             fields.contains {
                 $0.range(of: word, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil

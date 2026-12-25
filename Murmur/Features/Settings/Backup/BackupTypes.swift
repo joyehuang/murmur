@@ -99,6 +99,9 @@ struct GeneralBackup: Codable {
     let pasteMethod: String?
     let smartPunctuationEnabled: Bool?
     let finishAndSendKey: String?
+    let returnToSendApps: [String: Bool]?
+    let isSpeechAttachmentEnabled: Bool?
+    let isAgentAskEnabled: Bool?
     let isAutoLearnDictionaryEnabled: Bool?
     let autoLearnMinimumCorrections: Int?
     let autoLearnAIReviewMode: String?

@@ -43,7 +43,9 @@ curl http://127.0.0.1:8765/v1/lexicon/learn \
 
 **它也能自己来查。** 在 `server` 目录运行 `./murmur-mcp install`，Claude Code、Codex、Cursor 和 Pi 就能通过 MCP 搜索碎碎念、查看最近的听写、教 Murmur 认词。先加 `--dry-run` 可以只看会改哪些文件。
 
-还可以[在粘贴前跑一段自己的脚本](server/README.md#your-own-script-before-pasting)，或者[让 Agent 主动问你](integrations/README.md)。后者目前只有服务端接口和 Hook，App 里的提问窗口还在开发。
+还可以[在粘贴前跑一段自己的脚本](server/README.md#your-own-script-before-pasting)，或者[让 Agent 主动问你](integrations/README.md)：Agent 干完活或要权限时，屏幕顶部会出现它的问题，按住录音快捷键说出回答就行。它不出声，也不抢焦点。
+
+想让 Agent 知道“查一下这个报错”里的“这个”指什么，可以在 **设置 → 上下文与 Agent** 打开 **附带选中和复制的文字**（默认关闭）。选中的文字，以及开口前 3 秒内或说话时复制的内容，会用来核对写法，并随碎碎念一起保存和送出。
 
 <details>
 <summary><b>接入细节：Webhook 请求体与命令脚本</b></summary>
@@ -134,6 +136,7 @@ print(json.dumps({"ok": True}))
 | **录音** | 本机，随历史保存 | 你选了云端语音服务 |
 | **听写的文字** | 本机 | 你开启了云端润色，或给本地服务填了 `POLISH_API_KEY` 或 `GEMINI_API_KEY`。决策模型会收到文字和当前 App 的名称 |
 | **窗口与选区文字** | 在本机识别，本地服务不保存；随碎碎念一起提交的选区和剪贴板除外 | 开启云端润色时，相关部分可能一并发出，供它参考 |
+| **选中和复制的文字** | 默认不附带。打开后随碎碎念保存 | 你打开了 **附带选中和复制的文字**，并开启了云端润色，或把碎碎念送往 Webhook、Agent。密码框和标为私密的内容不读取 |
 | **碎碎念** | 本机的 SQLite | 你开启了 Webhook，或把它发给 SSH 上的 Agent。润色和分类时与听写相同 |
 | **MCP 查到的内容** | 本机 | 你给 Agent 装了 MCP。它查到的碎碎念和听写会发给它的模型服务商 |
 | **API 密钥** | 钥匙串。`make local` 构建的版本存在只有你能读的文件里 | 只发给对应的服务商 |

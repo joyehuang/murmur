@@ -100,6 +100,8 @@ struct MurmurAPIClient: Sendable {
             "meta": meta,
         ]
         if let app = murmur.app { body["active_app"] = app }
+        if let selection = murmur.selection { body["selection"] = selection }
+        if let clipboard = murmur.clipboard { body["clipboard"] = clipboard }
         if let durationMs = murmur.durationMs { body["audio_ms"] = durationMs }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -225,7 +227,9 @@ struct MurmurAPIClient: Sendable {
             durationMs: durationMs,
             device: string("device"),
             synced: true,
-            sourceDevice: string("source_device")
+            sourceDevice: string("source_device"),
+            selection: string("selection") ?? (meta?["selection"] as? String),
+            clipboard: string("clipboard") ?? (meta?["clipboard"] as? String)
         )
     }
 

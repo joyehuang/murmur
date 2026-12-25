@@ -196,6 +196,25 @@ def test_murmur_from_an_audio_upload_keeps_its_context(srv):
     assert resp.json()["clipboard"] == "copied"
 
 
+def test_early_cleanup_is_not_reused_after_a_new_copy(srv):
+    app = srv.app
+    context = dict.fromkeys(
+        ("polish_mode", "context_before", "selected_text", "context_after", "window_title", "screen_context",
+         "app_name", "bundle_id")
+    )
+    key = lambda clipboard: app._polish_key(  # noqa: E731
+        SPOKEN, punctuation_style="casual", reference=app._polish_reference("LoginPage.tsx", clipboard), **context
+    )
+    assert key("ERR_42") == key("ERR_42") != key("ERR_43")
+
+
+def test_text_being_replaced_is_not_also_a_reference(srv):
+    reference = srv.app._polish_reference
+    assert reference("旧句子", "ERR_42", selected_text="旧句子") == "ERR_42"
+    assert reference("ERR_42", "ERR_42") == "ERR_42"
+    assert reference(None, "  ") is None
+
+
 # --- /v1/agent/ask ---------------------------------------------------------------------------------
 
 

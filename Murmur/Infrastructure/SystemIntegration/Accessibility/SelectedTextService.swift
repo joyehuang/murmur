@@ -19,6 +19,24 @@ final class SelectedTextService {
         guard isEnabled else { return nil }
         return await capture.fetchSelectedText()
     }
+
+    /// The selection as Accessibility reports it. Never sends a Copy, and reads nothing around password entry.
+    static func readSelection(processID: pid_t) async -> String? {
+        guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(), processID > 0,
+            processID != ProcessInfo.processInfo.processIdentifier
+        else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            if case .text(let text) = SelectionAccessibility.read(processID: processID, skipsProtected: true) {
+                return text
+            }
+            // Browsers and Electron apps only answer while web accessibility is on.
+            return AccessibilityTextReader(messagingTimeout: 0.05).withWebAccessibility(processID: processID) {
+                guard case .text(let text) = SelectionAccessibility.read(processID: processID, skipsProtected: true)
+                else { return nil }
+                return text
+            }
+        }.value
+    }
 }
 
 enum SelectedTextReading: Sendable {
@@ -416,11 +434,12 @@ struct ClipboardSnapshot {
 private enum SelectionAccessibility {
     private static let timeout: Float = 0.1
 
-    static func read(processID: pid_t) -> SelectedTextReading {
+    static func read(processID: pid_t, skipsProtected: Bool = false) -> SelectedTextReading {
         let app = AXUIElementCreateApplication(processID)
         AXUIElementSetMessagingTimeout(app, timeout)
         guard let element = elementAttribute(kAXFocusedUIElementAttribute as CFString, from: app) else { return .unavailable }
         AXUIElementSetMessagingTimeout(element, timeout)
+        if skipsProtected, AccessibilityFocusReader.isProtected(element) { return .empty }
         var value: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success,
             let text = value as? String {

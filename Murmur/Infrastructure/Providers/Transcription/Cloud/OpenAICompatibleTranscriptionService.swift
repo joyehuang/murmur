@@ -43,7 +43,8 @@ class OpenAICompatibleTranscriptionService {
                     asrMs: decoded.asr_ms,
                     polishMs: decoded.polish_ms,
                     polishMode: decoded.polish_mode,
-                    polishError: decoded.polish_error
+                    polishError: decoded.polish_error,
+                    hookRoute: decoded.hook?.route
                 ),
                 for: audioURL)
             return decoded.text
@@ -114,6 +115,8 @@ class OpenAICompatibleTranscriptionService {
         // Self-evolving lexicon context (window title + visible text) for per-utterance Top-K hints.
         add("window_title", context.windowTitle.map { String($0.prefix(300)) })
         add("screen_context", context.screenContext.map { String($0.prefix(4000)) })
+        add("selection", context.attachment.selection)
+        add("clipboard", context.attachment.clipboard)
         return fields
     }
 
@@ -132,5 +135,11 @@ class OpenAICompatibleTranscriptionService {
         let polish_ms: Double?
         let polish_mode: String?
         let polish_error: String?
+        /// Present when the user's post-transcribe script ran on the server. It must not run again here.
+        let hook: Hook?
+
+        struct Hook: Decodable {
+            let route: String?
+        }
     }
 }
