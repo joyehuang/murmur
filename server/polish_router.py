@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import inspect
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -30,6 +31,43 @@ from gatekeeper import DECISION_API_URL, DECISION_MODEL, classify_app_context, l
 ROUTER_ENABLED = os.environ.get("POLISH_DECISION_ROUTER", "1").strip().lower() not in ("0", "false", "no")
 ROUTER_TIMEOUT_SEC = float(os.environ.get("POLISH_DECISION_TIMEOUT_SEC", "0.9"))
 ROUTER_MIN_UNITS = int(os.environ.get("POLISH_DECISION_MIN_UNITS", "16"))
+
+DISCURSIVE_MIN_UNITS = 100
+
+# Spoken signposts of someone talking through several points: "另外一个点", "回到前面说的", and questions the
+# speaker answers right away ("我做了什么？首先…").
+_DISCOURSE_MARKER_RE = re.compile(
+    r"(?:另外|还有|再有|再|另)(?:的)?(?:一个|一)(?:小)?(?:点|个点|方面|件事)"
+    r"|回到(?:我)?(?:前面|刚才|刚刚|上面|一开始)"
+    r"|(?:前面|刚才|刚刚)(?:来)?(?:说|讲|提)(?:的|到|过)"
+    r"|(?:是什么|为什么|怎么做|做了什么|什么意思)[^，,。.？?\n]{0,12}[？?]\s*(?:首先|第一|其实|就是|因为|主要)"
+)
+
+
+def count_discourse_markers(text: str) -> int:
+    return len(_DISCOURSE_MARKER_RE.findall(text or ""))
+
+
+_CN_DIGITS = "零一二三四五六七八九"
+# "Opus五点六". Not clock times: "Zoom 三点五十分", "Slack 五点一刻".
+_SPOKEN_VERSION_RE = re.compile(rf"(?<=[A-Za-z])(\s*)([{_CN_DIGITS}])点([{_CN_DIGITS}])(?![{_CN_DIGITS}十百刻分])")
+
+
+def spoken_versions_to_digits(text: str) -> str:
+    """A rewrite may swap a spelled-out version for another one from the word list; digits survive."""
+    return _SPOKEN_VERSION_RE.sub(
+        lambda m: f"{m[1] or ' '}{_CN_DIGITS.index(m[2])}.{_CN_DIGITS.index(m[3])}", text
+    )
+
+
+def strip_outline(text: str) -> str:
+    """Keep only the draft. Returns "" when the reply stopped inside the outline, so the caller pastes the raw words."""
+    if "<final>" in text:
+        text = text.split("<final>", 1)[1]
+    elif "<plan>" in text:
+        text = text.split("</plan>", 1)[1] if "</plan>" in text else ""
+    return text.replace("</final>", "").strip()
+
 
 POLISH_LEVEL_QUESTIONS: dict[str, Any] = {
     "polish_level": {
@@ -55,7 +93,8 @@ POLISH_LEVEL_QUESTIONS: dict[str, Any] = {
                 "Messy thinking-aloud or disorganized speech: the speaker overturns or abandons something "
                 "said earlier (算了/不用/不对/重说/不是/哦对), restarts sentences, states things in inverted or "
                 "scattered order, chains clauses loosely with repeated 然后/就是, jumps between topics, repeats "
-                "words (这个这个), or lists multiple requests/points loosely. Needs a Typeless-style paragraph-"
+                "words (这个这个), lists multiple requests/points loosely, or talks through several points with "
+                "spoken signposts (另外一个点/还有一个点/回到前面说的/…是什么？首先…). Needs a Typeless-style paragraph-"
                 "level logical rewrite: keep only the final intent, delete overturned/abandoned parts, "
                 "regroup related points into clean causal/parallel order, and split into natural paragraphs "
                 "or numbered points."
@@ -178,6 +217,8 @@ def needs_decision(text_units: int, signals: dict[str, Any], heuristic_mode: str
     reasons = signals.get("reasons") or []
     if text_units < ROUTER_MIN_UNITS and not reasons:
         return "short_clean"
+    if signals.get("discursive") and heuristic_mode == "restructure":
+        return "discursive_long"
     return None
 
 
