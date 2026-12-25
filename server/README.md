@@ -2,7 +2,7 @@
 
 A FastAPI server for one person, next to the Mac app. It transcribes with Cohere Transcribe on MLX, cleans the text up with an LLM, learns from your corrections and stores murmurs.
 
-Setup is in the [main README](../README.md#run-the-server-optional). Open http://127.0.0.1:8765 for the status page.
+Setup is in the [main README](../README.en.md#run-the-server-optional). Open http://127.0.0.1:8765 for the status page.
 
 ## Run it at login
 
@@ -54,7 +54,7 @@ Both files are git-ignored:
 
 ## Murmurs export
 
-The [main README](../README.md#take-over-your-murmurs) describes the three ways out. Set them in the app, or with these variables. Settings saved in the app win.
+The [main README](../README.en.md#take-over-your-murmurs) describes the three ways out. Set them in the app, or with these variables. Settings saved in the app win.
 
 | Variable | Use |
 | --- | --- |
