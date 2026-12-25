@@ -5,6 +5,7 @@
   <p>开源的 macOS 语音输入。要写的话，落在光标处；<br />冒出来的念头，收进碎碎念，再送到你自己的 Personal Agent 那里。</p>
   <p>
     <a href="https://murmur.joyehuang.dev"><b>murmur.joyehuang.dev</b></a> ·
+    <a href="AGENT_INSTALL.md">让 Agent 帮你装</a> ·
     <a href="#install">从源码安装</a> ·
     <a href="#privacy">隐私</a> ·
     <a href="README.en.md">English</a>
@@ -145,7 +146,15 @@ print(json.dumps({"ok": True}))
 
 **你需要：** Apple 芯片的 Mac、macOS 15 或更高、Xcode（Swift 6.2 或更高）、Git 和 CMake。本地服务另需 Python 3.13。
 
-### 1. 构建 App
+### 让你的 Agent 帮你装
+
+把下面这句话直接贴给 Claude Code、Codex、Cursor 或 Pi，它会按 [AGENT_INSTALL.md](AGENT_INSTALL.md) 自动检查环境、构建 App 和可选本地服务，并在需要你本人点击 macOS 权限弹窗时停下来通知你：
+
+```text
+请按 https://raw.githubusercontent.com/joyehuang/murmur/main/AGENT_INSTALL.md 帮我在这台 Mac 上安装并验证 Murmur，遇到需要我手动授权或填写 API Key 的步骤停下来告诉我。
+```
+
+### 1. 手动构建 App
 
 ```bash
 git clone https://github.com/joyehuang/murmur.git

@@ -2,7 +2,7 @@
   <img src="Murmur/Assets.xcassets/AppIcon.appiconset/256-mac.png" width="140" alt="Murmur icon" />
   <h1>Murmur</h1>
   <p>Hold a key, speak, and get clean text at your cursor. Say something to nobody, and it is kept as a murmur.</p>
-  <p><a href="https://murmur.joyehuang.dev">murmur.joyehuang.dev</a> · <a href="README.md">简体中文</a></p>
+  <p><a href="https://murmur.joyehuang.dev">murmur.joyehuang.dev</a> · <a href="AGENT_INSTALL.md">Install with an Agent</a> · <a href="README.md">简体中文</a></p>
 </div>
 
 Murmur is a macOS dictation app with an optional local server. It is tuned for people who mix Chinese and English while they speak.
@@ -23,6 +23,16 @@ There is no account, licence key, telemetry or update check.
 - Python 3.13, for the optional server
 
 ## Build and run
+
+### Install with an Agent
+
+Paste this into Claude Code, Codex, Cursor, or Pi. It follows [AGENT_INSTALL.md](AGENT_INSTALL.md) to run pre-flight checks, build the app and optional server, and pause whenever a macOS permission prompt needs your click:
+
+```text
+Install and verify Murmur on this Mac by following https://raw.githubusercontent.com/joyehuang/murmur/main/AGENT_INSTALL.md. Pause and tell me whenever a macOS permission prompt, API key, or manual step needs my input.
+```
+
+### Build manually
 
 ```bash
 git clone https://github.com/joyehuang/murmur.git
