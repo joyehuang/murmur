@@ -173,6 +173,7 @@ class LiveSession:
         self._pauses: dict[int, float] = {}
         self._in_pause = False
         self._quiet_at: int | None = None
+        self._failed_end: int | None = None
         self._closed = False
         self.background_ms = 0.0
 
@@ -245,7 +246,7 @@ class LiveSession:
             return
         start = self._pieces[-1].end if self._pieces else 0
         end = self._pause_end
-        if self._tail is not None and self._tail.end == end:
+        if end == self._failed_end or (self._tail is not None and self._tail.end == end):
             return
         job = _Job(start, end)
         self._job = job
@@ -259,6 +260,7 @@ class LiveSession:
                 return  # `finalize` already took it
             self._job = None
             if done.cancelled() or done.exception() is not None:
+                self._failed_end = job.end  # try again at the next pause, not with every packet
                 return
             text, ms = done.result()
             self.background_ms += ms

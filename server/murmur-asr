@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Choose where speech is recognised: murmur-asr status | local | cloud [openrouter|cohere]
+# Takes effect with the next recording. The choice is kept in settings.json, so it survives restarts.
+set -euo pipefail
+URL="http://127.0.0.1:${PORT:-8765}/v1/settings/asr"
+case "${1:-status}" in
+  status) curl -sS -m 10 "$URL" ;;
+  local) curl -sS -m 10 "$URL" -H 'Content-Type: application/json' -d '{"backend":"local"}' ;;
+  cloud)
+    provider="${2:+,\"cloud_provider\":\"$2\"}"
+    curl -sS -m 10 "$URL" -H 'Content-Type: application/json' -d "{\"backend\":\"cloud\"$provider}"
+    ;;
+  *) sed -n 2,3p "$0"; exit 1 ;;
+esac
+echo

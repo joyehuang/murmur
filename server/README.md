@@ -1,6 +1,6 @@
 # Murmur server
 
-A FastAPI server for one person, next to the Mac app. It transcribes with Cohere Transcribe on MLX, cleans the text up with an LLM, learns from your corrections and stores murmurs.
+A FastAPI server for one person, next to the Mac app. It transcribes with Cohere Transcribe, on MLX or in the cloud, cleans the text up with an LLM, learns from your corrections and stores murmurs.
 
 Setup is in the [main README](../README.en.md#run-the-server-optional). Open http://127.0.0.1:8765 for the status page.
 
@@ -18,9 +18,27 @@ All settings are environment variables; [.env.example](.env.example) lists the u
 | --- | --- |
 | `POLISH_API_KEY` or `~/.config/deepseek/key` | Cleanup model, DeepSeek by default |
 | `GEMINI_API_KEY` or `~/.config/gemini-decision/api_key` | Optional classifier that tells thoughts from commands |
+| `ASR_BACKEND` | `local` (default) or `cloud`, see below |
+| `OPENROUTER_API_KEY` or `~/.config/openrouter/key` | Cloud recognition through OpenRouter |
+| `COHERE_API_KEY` or `~/.config/cohere/key` | Cloud recognition directly from Cohere |
+| `ASR_CLOUD_PROVIDER` | `openrouter` or `cohere`. Default: the first one with a key |
 | `PUNCTUATION_STYLE` | `casual` (no final full stop, the default) or `formal` |
 | `SPECULATIVE_POLISH` | `1` starts the cleanup at a pause, before you stop recording. Off by default, see below |
 | `SPECULATIVE_RISKY_TEXT` | `rerun` (default) never uses an early cleanup for text with numbers, negations or self-corrections; `reuse` allows it |
+
+## Recognise speech in the cloud
+
+The same model, Cohere Transcribe 2, is also available as a service. Use it when the Mac has no Apple silicon or no memory to spare. **Your recordings are then sent to the provider, including the parts recognised while you are still speaking.**
+
+```bash
+./murmur-asr cloud     # from the next recording on; also: ./murmur-asr cloud cohere
+./murmur-asr local     # back to the model on this Mac
+./murmur-asr status
+```
+
+Words, cleanup and murmurs work the same. If the provider fails, the model on this Mac takes over for a minute, provided it was downloaded before. Without it the request fails with 503 and the app keeps the recording, so you can transcribe it again from History. Add `?asr_backend=cloud` to a request to try it once without switching. `/health` shows the last error as `asr.cloud_last_error`.
+
+OpenRouter charged $0.000025 per second of audio in December 2026. Text while you speak sends some audio more than once.
 
 ## Text while you speak
 
@@ -42,6 +60,7 @@ Both files are git-ignored:
 | File | Job |
 | --- | --- |
 | `server.py` | HTTP API, speech model, cleanup, web page |
+| `asr_cloud.py`, `murmur-asr` | Recognition by OpenRouter or Cohere, and the switch for it |
 | `live_asr.py` | Pause detection, text while you speak, early cleanup |
 | `polish_router.py` | Cleanup requests and retries |
 | `adaptive_lexicon.py` | Learns misheard words and finds the relevant ones for each sentence |

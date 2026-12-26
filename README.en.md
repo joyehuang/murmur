@@ -138,7 +138,7 @@ So that your agent knows what "this" is in "look into this error", turn on **Att
 ## Privacy
 
 - Recordings, history and murmurs are saved in `~/Library/Application Support` on your Mac first, with or without the server. The server writes to `~/personal-input`.
-- Audio leaves your Mac only if you choose a cloud speech provider.
+- Audio leaves your Mac only if you choose a cloud speech provider in the app, or run `murmur-asr cloud` for the server.
 - Text leaves your Mac if you turn on a cloud LLM, in the app or with `POLISH_API_KEY` on the server.
 - With `SPECULATIVE_POLISH=1` on the server (off by default), text is sent for cleanup at pauses, so a recording you cancel may already have left your Mac.
 - Murmurs leave your Mac if you turn on a webhook or SSH handoff. A webhook token is also saved in `~/personal-input/settings.json` when the server runs.

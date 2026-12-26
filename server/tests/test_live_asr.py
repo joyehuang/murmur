@@ -126,6 +126,23 @@ def test_quiet_is_reported_once_per_pause_and_resume_cancels(pool):
     assert events == ["天地", "resume", "天地人和"]
 
 
+def test_failed_recognition_waits_for_the_next_pause():
+    calls = []
+
+    def fail(pcm, final):
+        calls.append(final)
+        future = L.Future()
+        future.set_exception(RuntimeError("offline"))
+        return future
+
+    session = L.LiveSession(fail)
+    audio = silence(0.5) + speak("天地") + silence(2) + speak("人和") + silence(2)
+    for i in range(0, len(audio), 3200):
+        session.feed(audio[i : i + 3200])
+    assert calls == [False, False]
+    assert session.finalize(audio) is None
+
+
 @pytest.mark.parametrize(
     "text, reasons",
     [

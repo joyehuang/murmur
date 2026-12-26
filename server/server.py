@@ -22,21 +22,26 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-import mlx.core as mx
 import numpy as np
 import requests
 from requests.adapters import HTTPAdapter
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
-from huggingface_hub import snapshot_download
 from starlette.concurrency import run_in_threadpool
-from mlx_speech.generation.cohere_asr_v2 import CohereAsrV2Runtime
+
+try:
+    import mlx.core as mx
+    from huggingface_hub import snapshot_download
+    from mlx_speech.generation.cohere_asr_v2 import CohereAsrV2Runtime
+except ImportError:  # not a Mac with Apple silicon: only cloud recognition works
+    mx = snapshot_download = CohereAsrV2Runtime = None
 
 from gatekeeper import DECISION_MODEL, MurmurGatekeeper, load_decision_api_key
 from murmurs_store import CANONICAL_TAGS, MurmurStore, evaluate_murmur_intake_rules
 import murmur_export
 from murmur_export import HandoffClient, MurmurExportManager
 import agent_ask
+import asr_cloud
 from adaptive_lexicon import AdaptiveLexicon, _ClosingConnection
 import inline_guard
 import live_asr
@@ -66,6 +71,7 @@ ADAPTIVE_MINE_INTERVAL_SEC = max(300, int(os.environ.get("ADAPTIVE_MINE_INTERVAL
 STATIC_CORE_TERMS_MAX = max(0, int(os.environ.get("STATIC_CORE_TERMS_MAX", "120")))
 
 MODEL_REPO = os.environ.get("ASR_MODEL_REPO", "appautomaton/cohere-transcribe-2.0-6bit-mlx")
+CLOUD_PAUSE_SEC = 60  # after a cloud failure, use the local model for this long
 IDLE_UNLOAD_SEC = int(os.environ.get("IDLE_UNLOAD_SEC", "3600"))
 # Clean-up at a pause, before the recording stops. It sends unfinished speech to the clean-up provider, even if the
 # recording is then cancelled, so it is opt-in.
@@ -177,6 +183,46 @@ def set_punctuation_style(style: str) -> dict[str, Any]:
         tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp_path, SETTINGS_PATH)
     return get_punctuation_settings()
+
+
+ASR_BACKENDS = ("local", "cloud")
+
+
+def get_asr_settings() -> dict[str, Any]:
+    """Where speech is recognised. A choice saved in the settings file wins over the environment."""
+    with _SETTINGS_LOCK:
+        data = _read_settings_file()
+    backend = str(data.get("asr_backend") or os.environ.get("ASR_BACKEND") or "local").strip().lower()
+    named = str(data.get("asr_cloud_provider") or os.environ.get("ASR_CLOUD_PROVIDER") or "").strip().lower()
+    provider = asr_cloud.choose_provider(named if named in asr_cloud.PROVIDERS else None)
+    return {
+        "backend": backend if backend in ASR_BACKENDS else "local",
+        "cloud_provider": provider.name,
+        "cloud_model": provider.model,
+        "cloud_key_configured": bool(provider.load_key()),
+    }
+
+
+def set_asr_settings(backend: str | None, provider: str | None) -> dict[str, Any]:
+    if backend is not None and backend not in ASR_BACKENDS:
+        raise ValueError(f"backend must be one of {ASR_BACKENDS}")
+    if provider is not None and provider not in asr_cloud.PROVIDERS:
+        raise ValueError(f"cloud_provider must be one of {tuple(asr_cloud.PROVIDERS)}")
+    if backend == "cloud" and not (
+        asr_cloud.PROVIDERS[provider].load_key() if provider else get_asr_settings()["cloud_key_configured"]
+    ):
+        raise ValueError("no API key for the cloud provider")
+    with _SETTINGS_LOCK:
+        data = _read_settings_file()
+        if backend is not None:
+            data["asr_backend"] = backend
+        if provider is not None:
+            data["asr_cloud_provider"] = provider
+        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = SETTINGS_PATH.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, SETTINGS_PATH)
+    return get_asr_settings()
 
 
 def resolve_punctuation_style(
@@ -1101,6 +1147,9 @@ class ASRManager:
         self._load_ms: float = 0.0
         self._jobs: queue.PriorityQueue = queue.PriorityQueue()
         self._job_order = itertools.count()
+        self._cloud_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="asr-cloud")
+        self._cloud_paused_until = 0.0
+        self._cloud_error: str | None = None
         threading.Thread(target=self._idle_reaper, daemon=True).start()
         threading.Thread(target=self._run_jobs, daemon=True, name="asr").start()
 
@@ -1134,7 +1183,49 @@ class ASRManager:
                     except Exception:
                         pass
 
+    @staticmethod
+    def has_local_model() -> bool:
+        """Whether this machine can recognise speech itself, without downloading anything first."""
+        if CohereAsrV2Runtime is None:
+            return False
+        try:
+            snapshot_download(MODEL_REPO, local_files_only=True)
+            return True
+        except Exception:
+            return False
+
+    def _transcribe_cloud(
+        self, samples: np.ndarray, language: str | None, timestamps: bool, *, forced: bool = False
+    ) -> dict[str, Any] | None:
+        """None: use the model on this Mac instead. Raises if there is none."""
+        if time.monotonic() < self._cloud_paused_until and not forced:
+            return None
+        t0 = time.perf_counter()
+        provider = asr_cloud.PROVIDERS[get_asr_settings()["cloud_provider"]]
+        lang = normalize_language(language)
+        has_local = self.has_local_model()
+        try:
+            out = asr_cloud.transcribe(samples, lang, provider, words=timestamps, patient=not has_local)
+        except asr_cloud.CloudAsrError as exc:
+            self._cloud_error = str(exc)
+            print(f"[asr-cloud] {exc}; {'using the local model' if has_local else 'no local model'}", flush=True)
+            if not has_local:
+                raise
+            self._cloud_paused_until = time.monotonic() + CLOUD_PAUSE_SEC
+            return None
+        self._cloud_error = None
+        return {
+            "text": out["text"],
+            "audio_ms": round(samples.size / 16),
+            "asr_ms": round((time.perf_counter() - t0) * 1000, 1),
+            "lang_used": lang or "auto",
+            "words": out["words"],
+            "model": f"{provider.name}:{provider.model}",
+        }
+
     def ensure_loaded(self) -> CohereAsrV2Runtime:
+        if CohereAsrV2Runtime is None:
+            raise RuntimeError("no speech model on this machine; set ASR_BACKEND=cloud")
         if self._rt is None:
             t0 = time.perf_counter()
             if self._model_dir is None:
@@ -1174,12 +1265,33 @@ class ASRManager:
 
         threading.Thread(target=_worker, daemon=True, name="asr-prewarm").start()
 
-    def transcribe_wav(self, wav_path: str, language: str | None = None, timestamps: bool = True) -> dict[str, Any]:
+    def transcribe_wav(
+        self, wav_path: str, language: str | None = None, timestamps: bool = True, backend: str | None = None
+    ) -> dict[str, Any]:
+        if (backend or get_asr_settings()["backend"]) == "cloud":
+            out = self._transcribe_cloud(
+                asr_cloud.read_wav(wav_path), language, timestamps, forced=backend == "cloud"
+            )
+            if out is not None:
+                return out
         return self.submit(lambda: self._transcribe_wav(wav_path, language, timestamps)).result()
 
     def transcribe_pcm(self, pcm: bytes, language: str | None, *, urgent: bool) -> Future:
         """Recognise 16 kHz mono PCM. The future gives (text, asr_ms)."""
+        if get_asr_settings()["backend"] != "cloud":
+            return self._transcribe_pcm_local(pcm, language, urgent=urgent)
 
+        def cloud_job() -> tuple[str, float]:
+            samples = np.frombuffer(pcm, dtype=np.int16)
+            boosted = _boost_quiet(samples)
+            out = self._transcribe_cloud(samples if boosted is None else boosted, language, False)
+            if out is not None:
+                return out["text"], out["asr_ms"]
+            return self._transcribe_pcm_local(pcm, language, urgent=urgent).result()
+
+        return self._cloud_pool.submit(cloud_job)
+
+    def _transcribe_pcm_local(self, pcm: bytes, language: str | None, *, urgent: bool) -> Future:
         def job() -> tuple[str, float]:
             with self._lock:
                 rt = self.ensure_loaded()
@@ -1233,6 +1345,7 @@ class ASRManager:
                 "asr_ms": asr_ms,
                 "lang_used": lang_label,
                 "words": words,
+                "model": MODEL_REPO,
             }
 
     def status(self) -> dict[str, Any]:
@@ -1242,9 +1355,11 @@ class ASRManager:
             "loaded": self._rt is not None,
             "last_load_ms": self._load_ms,
             "idle_unload_sec": IDLE_UNLOAD_SEC,
-            "mlx_active_gib": round(mx.get_active_memory() / (1024**3), 2),
-            "mlx_peak_gib": round(mx.get_peak_memory() / (1024**3), 2),
+            "mlx_active_gib": round(mx.get_active_memory() / (1024**3), 2) if mx else 0.0,
+            "mlx_peak_gib": round(mx.get_peak_memory() / (1024**3), 2) if mx else 0.0,
             "process_max_rss_mb": rss_mb,
+            **get_asr_settings(),
+            "cloud_last_error": self._cloud_error,
         }
 
 
@@ -2950,7 +3065,7 @@ def _create_synced_murmur(
             "capture_mode": murmur_capture_mode,
             "original_capture_mode": resolved_capture_mode,
             "polish_mode": polish_mode_used,
-            "asr_model": MODEL_REPO,
+            "asr_model": record["asr_model"],
             **(speech_context or {}),
             "intake_gate": {
                 "decision": gate_result.get("decision"),
@@ -2988,6 +3103,8 @@ class LiveDictation:
         self.language = normalize_language(language)
         self.context: dict[str, str | None] | None = None  # no early clean-up before the app sent it
         self.murmur = False
+        asr = get_asr_settings()
+        self.asr_model = f"{asr['cloud_provider']}:{asr['cloud_model']}" if asr["backend"] == "cloud" else MODEL_REPO
         self._send_text = send_text
         self._lock = threading.Lock()
         self._early: live_asr.Speculation | None = None
@@ -3121,6 +3238,7 @@ def _finish_live(live: LiveDictation, wav_path: str, language: str | None) -> di
         "asr_ms": round((time.perf_counter() - t0) * 1000, 1),
         "lang_used": live.language or "auto",
         "words": [],
+        "model": live.asr_model,
         "live": {
             "pieces": result.pieces,
             "tail_reused": result.tail_reused,
@@ -3674,6 +3792,23 @@ async def update_punctuation_settings_api(request: Request) -> JSONResponse:
     return JSONResponse(set_punctuation_style(norm))
 
 
+@app.get("/v1/settings/asr")
+def get_asr_settings_api() -> dict[str, Any]:
+    return get_asr_settings()
+
+
+@app.post("/v1/settings/asr")
+async def update_asr_settings_api(request: Request) -> JSONResponse:
+    """{"backend": "local" | "cloud", "cloud_provider": "openrouter" | "cohere"}, both optional."""
+    if request.headers.get("origin"):
+        raise HTTPException(status_code=403, detail="Web pages may not change where recordings are sent")
+    body = await _json_body(request)
+    try:
+        return JSONResponse(set_asr_settings(body.get("backend"), body.get("cloud_provider")))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.post("/v1/polish")
 async def preview_adaptive_polish(request: Request) -> JSONResponse:
     try:
@@ -3982,6 +4117,8 @@ async def capture_intent(
         active_app if active_app not in ("unknown", "api_client", "Murmur", "") else ""
     )
     reference = None if is_guest else _polish_reference(selection, clipboard, resolved_selected_text)
+    # `?asr_backend=cloud` tries the other backend for one request.
+    asr_choice = {"backend": qp["asr_backend"]} if qp.get("asr_backend") in ASR_BACKENDS and not is_guest else {}
     live = _take_live(live_session)
     if live is not None and (is_guest or need_timestamps):
         live.close()
@@ -4003,7 +4140,7 @@ async def capture_intent(
                 raise HTTPException(status_code=400, detail=f"Audio convert error: {exc}")
             try:
                 asr_out = await run_in_threadpool(
-                    asr_mgr.transcribe_wav, wav_path, language=language, timestamps=need_timestamps
+                    asr_mgr.transcribe_wav, wav_path, language=language, timestamps=need_timestamps, **asr_choice
                 )
             except Exception as exc:
                 print(f"[asr] transcribe_wav error: {exc}", flush=True)
@@ -4129,7 +4266,7 @@ async def capture_intent(
         "active_app": resolved_active_app,
         "active_app_bundle": resolved_focused_bundle or None,
         "audio_ms": asr_out["audio_ms"],
-        "asr_model": MODEL_REPO,
+        "asr_model": asr_out.get("model") or MODEL_REPO,
         "asr_ms": asr_out["asr_ms"],
         "lang_used": asr_out["lang_used"],
         "prompt": prompt.strip() if prompt and prompt.strip() else None,
@@ -5071,5 +5208,5 @@ app.include_router(
 )
 app.include_router(agent_ask.build_router(ask_store))
 peer_puller.start()
-if ASR_PREWARM_ON_START:
+if ASR_PREWARM_ON_START and get_asr_settings()["backend"] == "local":
     asr_mgr.prewarm_async()
