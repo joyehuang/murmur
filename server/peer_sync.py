@@ -345,7 +345,7 @@ class PeerPuller:
         self.murmur_store = murmur_store
         self.device_name = device_name
         self.owner_lexicon_provider = owner_lexicon_provider
-        self.peer_url = os.environ.get("PEER_SYNC_URL", "").strip().rstrip("/")
+        self.peer_urls = [url.rstrip("/") for url in os.environ.get("PEER_SYNC_URL", "").split()]
         self.token_path = Path(
             os.environ.get(
                 "PEER_SYNC_TOKEN_FILE",
@@ -356,11 +356,12 @@ class PeerPuller:
         self.state_path = Path(data_dir) / "peer-sync-state.json"
         self._lock = threading.Lock()
         self._state: dict[str, Any] = self._load_state()
+        self._migrate_state()
         self._thread: threading.Thread | None = None
 
     @property
     def enabled(self) -> bool:
-        return bool(self.peer_url) and self.token_path.is_file()
+        return bool(self.peer_urls) and self.token_path.is_file()
 
     def _load_state(self) -> dict[str, Any]:
         try:
@@ -377,7 +378,7 @@ class PeerPuller:
     def status(self) -> dict[str, Any]:
         return {
             "enabled": self.enabled,
-            "peer_url": self.peer_url or None,
+            "peer_urls": self.peer_urls,
             "interval_s": self.interval_s,
             **{k: v for k, v in self._state.items()},
         }
@@ -397,172 +398,157 @@ class PeerPuller:
                 print(f"[peer-sync] loop warn: {str(exc)[:200]}", flush=True)
             time.sleep(self.interval_s)
 
-    def _fetch_export(self, since: str | None) -> dict[str, Any]:
-        token = self.token_path.read_text(encoding="utf-8").strip()
-        query = {"source_device": SOURCE_IPHONE, "limit": "500"}
-        if since:
-            query["since"] = since
-        url = f"{self.peer_url}/v1/sync/export?{urllib.parse.urlencode(query)}"
-        req = urllib.request.Request(
-            url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "User-Agent": f"murmur-peer-sync/1 ({self.device_name})",
-                "Accept": "application/json",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+    def _bucket(self, key: str) -> dict[str, Any]:
+        """Per-origin or per-URL bookkeeping. A public name can be moved to another server, and that
+        server's clock says nothing about what was already read from the first one."""
+        value = self._state.get(key)
+        if not isinstance(value, dict):
+            value = self._state[key] = {}
+        return value
+
+    def _migrate_state(self) -> None:
+        origin = self._state.get("origin")
+        cursor = self._state.pop("utterance_cursor", None)
+        digest = self._state.pop("last_lexicon_digest", None)
+        if origin and cursor:
+            self._bucket("utterance_cursors").setdefault(origin, cursor)
+        if origin and digest:
+            self._bucket("lexicon_digests").setdefault(origin, digest)
+
+    def _since(self, origin: str | None) -> str | None:
+        """A day before the newest capture read from `origin`: inserts are idempotent by id, and the
+        overlap absorbs UTC-offset changes in the ISO timestamps, which are compared as strings."""
+        cursor = self._bucket("utterance_cursors").get(origin) if origin else None
+        try:
+            return (dt.datetime.fromisoformat(cursor) - dt.timedelta(days=1)).isoformat(timespec="seconds")
+        except (TypeError, ValueError):
+            return None
+
+    def _request(self, url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        headers = {
+            "Authorization": f"Bearer {self.token_path.read_text(encoding='utf-8').strip()}",
+            "User-Agent": f"murmur-peer-sync/1 ({self.device_name})",
+            "Accept": "application/json",
+        }
+        data = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers), timeout=15) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
-    def _push_owner_lexicon_unlocked(self, *, force: bool = False) -> dict[str, Any]:
-        if not self.enabled:
-            return {"ok": False, "skipped": True, "reason": "peer_sync_disabled"}
+    def _fetch_export(self, peer_url: str, since: str | None, limit: int = 500) -> dict[str, Any]:
+        query = {"source_device": SOURCE_IPHONE, "limit": str(limit)}
+        if since:
+            query["since"] = since
+        return self._request(f"{peer_url}/v1/sync/export?{urllib.parse.urlencode(query)}")
+
+    def _push_owner_lexicon_unlocked(self, peer_url: str, origin: str, *, force: bool = False) -> dict[str, Any]:
         if self.owner_lexicon_provider is None:
             return {"ok": False, "skipped": True, "reason": "no_owner_lexicon_provider"}
         started = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+        self._state["last_lexicon_attempt_at"] = started
         try:
             lex = self.owner_lexicon_provider() or {}
-            terms = list(lex.get("terms") or [])
-            phonetic_fixes = dict(lex.get("phonetic_fixes") or {})
-            contextual_fixes = dict(lex.get("contextual_fixes") or {})
-            learned = sanitize_learned(lex.get("learned"))
-            digest = compute_lexicon_digest(terms, phonetic_fixes, contextual_fixes, learned)
+            content = {
+                "terms": list(lex.get("terms") or []),
+                "phonetic_fixes": dict(lex.get("phonetic_fixes") or {}),
+                "contextual_fixes": dict(lex.get("contextual_fixes") or {}),
+                "learned": sanitize_learned(lex.get("learned")),
+            }
+            digest = compute_lexicon_digest(**content)
+            if not force and digest == self._bucket("lexicon_digests").get(origin):
+                return {"ok": True, "pushed": False, "reason": "unchanged", "digest": digest}
+            peer = self._request(
+                f"{peer_url}/v1/sync/owner-lexicon",
+                {"origin": self.device_name, "updated_at": started, "digest": digest, **content},
+            )
         except Exception as exc:
-            msg = f"provider error: {str(exc)[:180]}"
-            self._state.update({"last_lexicon_error": msg, "last_lexicon_attempt_at": started})
-            self._save_state()
+            msg = str(getattr(exc, "reason", None) or exc)[:200]
+            self._state["last_lexicon_error"] = msg
             return {"ok": False, "error": msg}
 
-        if not force and digest == self._state.get("last_lexicon_digest"):
-            return {"ok": True, "pushed": False, "reason": "unchanged", "digest": digest}
-
-        token = self.token_path.read_text(encoding="utf-8").strip()
-        body = json.dumps(
-            {
-                "origin": self.device_name,
-                "updated_at": started,
-                "digest": digest,
-                "terms": terms,
-                "phonetic_fixes": phonetic_fixes,
-                "contextual_fixes": contextual_fixes,
-                "learned": learned,
-            },
-            ensure_ascii=False,
-        ).encode("utf-8")
-        url = f"{self.peer_url}/v1/sync/owner-lexicon"
-        req = urllib.request.Request(
-            url,
-            data=body,
-            method="POST",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "User-Agent": f"murmur-peer-sync/1 ({self.device_name})",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                resp_data = json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
-            msg = getattr(exc, "reason", None) or str(exc)
-            self._state.update({"last_lexicon_attempt_at": started, "last_lexicon_error": str(msg)[:200]})
-            self._save_state()
-            return {"ok": False, "error": self._state["last_lexicon_error"]}
-
-        counts = {
-            "terms": len(terms),
-            "phonetic_fixes": len(phonetic_fixes),
-            "contextual_fixes": len(contextual_fixes),
-            "learned": len(learned),
-        }
+        counts = {key: len(value) for key, value in content.items()}
+        self._bucket("lexicon_digests")[origin] = digest
         self._state.update(
-            {
-                "last_lexicon_attempt_at": started,
-                "last_lexicon_sync_at": started,
-                "last_lexicon_digest": digest,
-                "last_lexicon_counts": counts,
-                "last_lexicon_error": None,
-            }
+            {"last_lexicon_sync_at": started, "last_lexicon_counts": counts, "last_lexicon_error": None}
         )
-        self._save_state()
-        print(
-            f"[peer-sync] pushed owner lexicon to peer: {counts['terms']} terms, "
-            f"{counts['phonetic_fixes']} phonetic_fixes, {counts['contextual_fixes']} contextual_fixes, "
-            f"{counts['learned']} learned",
-            flush=True,
-        )
-        return {"ok": True, "pushed": True, "digest": digest, "counts": counts, "peer": resp_data}
+        print(f"[peer-sync] pushed owner lexicon to {origin}: {counts}", flush=True)
+        return {"ok": True, "pushed": True, "digest": digest, "counts": counts, "peer": peer}
 
     def push_owner_lexicon_if_changed(self, *, force: bool = False) -> dict[str, Any]:
+        if not self.enabled:
+            return {"ok": False, "skipped": True, "reason": "peer_sync_disabled"}
+        peers: dict[str, Any] = {}
         with self._lock:
-            return self._push_owner_lexicon_unlocked(force=force)
+            for peer_url in self.peer_urls:
+                try:
+                    origin = str(self._fetch_export(peer_url, None, limit=1).get("origin") or "peer")
+                except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+                    peers[peer_url] = {"ok": False, "error": str(getattr(exc, "reason", None) or exc)[:200]}
+                    continue
+                peers[peer_url] = self._push_owner_lexicon_unlocked(peer_url, origin, force=force)
+            self._save_state()
+        return {"ok": all(p["ok"] for p in peers.values()), "peers": peers}
 
     def pull_once(self) -> dict[str, Any]:
+        """Pulls from every peer. One that is offline does not hold up the others."""
         if not self.enabled:
             return {"ok": False, "error": "peer sync disabled (no PEER_SYNC_URL / token file)"}
         with self._lock:
-            lexicon_res = self._push_owner_lexicon_unlocked(force=False)
-            started = dt.datetime.now().astimezone().isoformat(timespec="seconds")
-            # Re-read a day of overlap: inserts are idempotent by id, and it absorbs UTC-offset
-            # changes (DST) in the ISO timestamps the cursor compares as strings.
-            cursor = self._state.get("utterance_cursor")
-            since = None
-            if cursor:
-                try:
-                    since = (dt.datetime.fromisoformat(cursor) - dt.timedelta(days=1)).isoformat(timespec="seconds")
-                except ValueError:
-                    since = None
-            try:
-                payload = self._fetch_export(since)
-            except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
-                msg = getattr(exc, "reason", None) or str(exc)
-                self._state.update({"last_attempt_at": started, "last_error": str(msg)[:200]})
-                self._save_state()
-                return {"ok": False, "error": self._state["last_error"], "owner_lexicon": lexicon_res}
-
-            origin = str(payload.get("origin") or "peer")
-            inserted_utt = self._import_utterances(payload.get("utterances") or [], origin)
-            murmur_counts: dict[str, int] = {}
-            for item in payload.get("murmurs") or []:
-                try:
-                    outcome = self.murmur_store.import_murmur(item, origin=origin)
-                except Exception as exc:
-                    outcome = "error"
-                    print(f"[peer-sync] murmur import warn {item.get('id')}: {str(exc)[:160]}", flush=True)
-                murmur_counts[outcome] = murmur_counts.get(outcome, 0) + 1
-
-            utts = payload.get("utterances") or []
-            if utts:
-                newest = max(str(u.get("ts") or "") for u in utts)
-                if newest and newest > str(self._state.get("utterance_cursor") or ""):
-                    self._state["utterance_cursor"] = newest
-            self._state.update(
-                {
-                    "last_attempt_at": started,
-                    "last_success_at": started,
-                    "last_error": None,
-                    "origin": origin,
-                    "last_utterances_inserted": inserted_utt,
-                    "last_murmurs": murmur_counts,
-                    "total_utterances_inserted": int(self._state.get("total_utterances_inserted") or 0)
-                    + inserted_utt,
-                    "total_murmurs_inserted": int(self._state.get("total_murmurs_inserted") or 0)
-                    + murmur_counts.get("inserted", 0),
-                }
-            )
+            peers = {peer_url: self._pull_peer(peer_url) for peer_url in self.peer_urls}
+            errors = [f"{url}: {res['error']}" for url, res in peers.items() if not res["ok"]]
+            self._state["last_error"] = "; ".join(errors) or None
             self._save_state()
-            if inserted_utt or murmur_counts.get("inserted") or murmur_counts.get("deleted"):
-                print(
-                    f"[peer-sync] from {origin}: +{inserted_utt} utterances, murmurs {murmur_counts}",
-                    flush=True,
-                )
-            return {
-                "ok": True,
-                "utterances_inserted": inserted_utt,
-                "murmurs": murmur_counts,
-                "owner_lexicon": lexicon_res,
-            }
+        return {"ok": not errors, "peers": peers}
+
+    def _pull_peer(self, peer_url: str) -> dict[str, Any]:
+        started = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+        self._state["last_attempt_at"] = started
+        peer_state = self._bucket("peers").setdefault(peer_url, {})
+        try:
+            expected = peer_state.get("origin")
+            payload = self._fetch_export(peer_url, self._since(expected))
+            origin = str(payload.get("origin") or "peer")
+            if origin != expected:  # The name now leads to another server: read from that one's cursor.
+                peer_state["origin"] = origin
+                payload = self._fetch_export(peer_url, self._since(origin))
+                if str(payload.get("origin") or "peer") != origin:
+                    raise ValueError("peer changed during the pull")
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+            msg = str(getattr(exc, "reason", None) or exc)[:200]
+            peer_state["last_error"] = msg
+            return {"ok": False, "error": msg}
+
+        utts = payload.get("utterances") or []
+        inserted_utt = self._import_utterances(utts, origin)
+        murmur_counts: dict[str, int] = {}
+        for item in payload.get("murmurs") or []:
+            try:
+                outcome = self.murmur_store.import_murmur(item, origin=origin)
+            except Exception as exc:
+                outcome = "error"
+                print(f"[peer-sync] murmur import warn {item.get('id')}: {str(exc)[:160]}", flush=True)
+            murmur_counts[outcome] = murmur_counts.get(outcome, 0) + 1
+
+        cursors = self._bucket("utterance_cursors")
+        cursors[origin] = max([str(cursors.get(origin) or ""), *(str(u.get("ts") or "") for u in utts)])
+        peer_state.update({"last_success_at": started, "last_error": None, "last_murmurs": murmur_counts})
+        self._state["last_success_at"] = started
+        for key, count in (
+            ("total_utterances_inserted", inserted_utt),
+            ("total_murmurs_inserted", murmur_counts.get("inserted", 0)),
+        ):
+            self._state[key] = int(self._state.get(key) or 0) + count
+        if inserted_utt or murmur_counts.get("inserted") or murmur_counts.get("deleted"):
+            print(f"[peer-sync] from {origin}: +{inserted_utt} utterances, murmurs {murmur_counts}", flush=True)
+        return {
+            "ok": True,
+            "origin": origin,
+            "utterances_inserted": inserted_utt,
+            "murmurs": murmur_counts,
+            "owner_lexicon": self._push_owner_lexicon_unlocked(peer_url, origin),
+        }
 
     def _import_utterances(self, items: list[dict[str, Any]], origin: str) -> int:
         if not items:

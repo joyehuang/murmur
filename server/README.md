@@ -160,4 +160,4 @@ A question looks like this, and `status` is `pending`, `answered`, `dismissed` o
 
 ## Second server
 
-An iPhone cannot reach `127.0.0.1`. If you run another copy on an always-on Mac behind an authenticating proxy, set `PEER_SYNC_URL` and `PEER_SYNC_TOKEN_FILE` here. This server then pulls the iPhone captures and pushes your lexicon.
+An iPhone cannot reach `127.0.0.1`. If you run another copy on an always-on Mac behind an authenticating proxy, set `PEER_SYNC_URL` and `PEER_SYNC_TOKEN_FILE` here. This server then pulls the iPhone captures and pushes your lexicon. `PEER_SYNC_URL` can list several servers, separated by spaces: each one keeps its own position, and an offline one does not hold up the others.
