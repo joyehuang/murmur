@@ -1,7 +1,18 @@
+import Carbon.HIToolbox
 import Foundation
 
 enum ShortcutStore {
     static let shortcutDidChange = Notification.Name("ShortcutStoreShortcutDidChange")
+
+    /// Built-in defaults for actions that ship ready to use without conflicting with macOS, Raycast, or Murmur.
+    static func defaultShortcut(for action: ShortcutAction) -> Shortcut? {
+        switch action {
+        case .openQuickHistory:
+            return .key(keyCode: UInt16(kVK_ANSI_H), modifierFlags: [.control, .option])
+        default:
+            return nil
+        }
+    }
 
     static func rawShortcut(for action: ShortcutAction) -> Shortcut? {
         guard let data = shortcutData(for: action) else { return nil }
@@ -22,7 +33,7 @@ enum ShortcutStore {
             return nil
         }
 
-        return rawShortcut(for: action)
+        return rawShortcut(for: action) ?? defaultShortcut(for: action)
     }
 
     static func setShortcut(_ shortcut: Shortcut?, for action: ShortcutAction) {

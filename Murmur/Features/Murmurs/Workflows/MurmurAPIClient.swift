@@ -229,7 +229,8 @@ struct MurmurAPIClient: Sendable {
             synced: true,
             sourceDevice: string("source_device"),
             selection: string("selection") ?? (meta?["selection"] as? String),
-            clipboard: string("clipboard") ?? (meta?["clipboard"] as? String)
+            clipboard: string("clipboard") ?? (meta?["clipboard"] as? String),
+            utteranceID: string("utterance_id")
         )
     }
 

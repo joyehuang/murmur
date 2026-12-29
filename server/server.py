@@ -11,6 +11,7 @@ import queue
 import re
 import resource
 import shutil
+import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -80,6 +81,7 @@ SPECULATIVE_MAX_PER_RECORDING = 20
 # "rerun": text with numbers, negations or self-corrections never uses an early clean-up. "reuse": it may.
 SPECULATIVE_RISKY_TEXT = os.environ.get("SPECULATIVE_RISKY_TEXT", "rerun").strip().lower()
 POLISH_HEDGE_SEC = float(os.environ.get("POLISH_HEDGE_SEC", "1.6"))
+POLISH_FIRST_TOKEN_TIMEOUT_SEC = float(os.environ.get("POLISH_FIRST_TOKEN_TIMEOUT_SEC", "3.0"))
 ASR_PREWARM_ON_START = os.environ.get("ASR_PREWARM_ON_START", "1").strip().lower() not in ("0", "false", "no")
 POLISH_API_URL = os.environ.get("POLISH_API_URL", "https://api.deepseek.com/v1/chat/completions")
 POLISH_MODEL = os.environ.get("POLISH_MODEL", "deepseek-flash")
@@ -2230,11 +2232,72 @@ def _is_cancelled(*events: threading.Event | None) -> bool:
     return any(ev is not None and ev.is_set() for ev in events)
 
 
+def _polish_timeout_budget(
+    text_len: int,
+    mode: str,
+    *,
+    base_first_token_s: float | None = None,
+    base_hedge_s: float | None = None,
+) -> tuple[float, float, float]:
+    """Return (first_token_timeout_s, total_timeout_s, hedge_after_s) scaled by text length.
+
+    No-content stalls abort at first_token_timeout_s (~3s for normal speech); once tokens start
+    flowing, total_timeout_s allows longer utterances to finish streaming cleanly.
+    """
+    base_ttfb = max(0.5, float(POLISH_FIRST_TOKEN_TIMEOUT_SEC if base_first_token_s is None else base_first_token_s))
+    hedge_cfg = float(POLISH_HEDGE_SEC if base_hedge_s is None else base_hedge_s)
+    if text_len >= 800:
+        first_token_s = round(max(4.5, base_ttfb + 1.5), 2)
+    elif text_len >= 300:
+        first_token_s = round(max(3.5, base_ttfb + 0.5), 2)
+    else:
+        first_token_s = round(base_ttfb, 2)
+
+    if text_len >= 600:
+        total_s = round(max(first_token_s + 6.5, 12.0), 2)
+    elif text_len >= 200 or (mode == "restructure" and text_len >= 160):
+        total_s = round(max(first_token_s + 3.0, 6.0), 2)
+    else:
+        total_s = round(max(first_token_s + 1.5, 4.5), 2)
+
+    if hedge_cfg <= 0:
+        hedge_s = 0.0
+    else:
+        raw_hedge = max(2.0, hedge_cfg) if text_len >= 300 else hedge_cfg
+        hedge_s = round(min(raw_hedge, first_token_s * 0.55), 2)
+
+    return first_token_s, total_s, hedge_s
+
+
+def _close_response_quietly(resp: Any) -> None:
+    if resp is None:
+        return
+    try:
+        raw = getattr(resp, "raw", None)
+        fp = getattr(raw, "_fp", None)
+        sock = getattr(getattr(fp, "fp", None), "raw", None)
+        raw_sock = getattr(sock, "_sock", None)
+        if raw_sock is not None:
+            try:
+                raw_sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        resp.close()
+    except Exception:
+        pass
+
+
 def _stream_deepseek_once(
     payload: dict[str, Any],
     api_key: str,
     timeout_s: float,
     *,
+    first_token_timeout_s: float | None = None,
+    ttfb_deadline: float | None = None,
+    total_deadline: float | None = None,
     fresh_session: bool = False,
     first_token_event: threading.Event | None = None,
     cancel_event: threading.Event | None = None,
@@ -2244,34 +2307,52 @@ def _stream_deepseek_once(
     t0 = time.perf_counter()
     if _is_cancelled(cancel_event, extra_cancel_event):
         return None, None, 0.0, "cancelled_by_hedge"
+
+    effective_total_deadline = total_deadline if total_deadline is not None else (t0 + max(0.5, timeout_s))
+    effective_ttfb_s = first_token_timeout_s if first_token_timeout_s is not None else timeout_s
+    effective_ttfb_deadline = min(
+        effective_total_deadline,
+        ttfb_deadline if ttfb_deadline is not None else (t0 + max(0.25, effective_ttfb_s)),
+    )
+    rem_ttfb = effective_ttfb_deadline - t0
+    if rem_ttfb <= 0.05:
+        return None, None, 0.0, "first_token_timeout"
+
     sess = _make_keepalive_session() if fresh_session else get_http_session()
     resp = None
     resp_lock = threading.Lock()
     active_resp: list[Any] = [None]
     done_ev = threading.Event()
+    local_first_tok = threading.Event()
+    timed_out_reason: list[str | None] = [None]
 
-    if cancel_event is not None or extra_cancel_event is not None:
-        def _watch_cancel() -> None:
-            while not done_ev.is_set():
-                if _is_cancelled(cancel_event, extra_cancel_event):
-                    with resp_lock:
-                        r = active_resp[0]
-                    if r is not None:
-                        try:
-                            r.close()
-                        except Exception:
-                            pass
-                    return
-                done_ev.wait(timeout=0.05)
+    def _watch_cancel_and_deadline() -> None:
+        while not done_ev.is_set():
+            if _is_cancelled(cancel_event, extra_cancel_event):
+                with resp_lock:
+                    r = active_resp[0]
+                _close_response_quietly(r)
+                return
+            now = time.perf_counter()
+            deadline = effective_total_deadline if local_first_tok.is_set() else effective_ttfb_deadline
+            if now >= deadline:
+                timed_out_reason[0] = "total_timeout" if local_first_tok.is_set() else "first_token_timeout"
+                with resp_lock:
+                    r = active_resp[0]
+                _close_response_quietly(r)
+                return
+            done_ev.wait(timeout=min(0.05, max(0.01, deadline - now)))
 
-        threading.Thread(target=_watch_cancel, name="ds-cancel-watch", daemon=True).start()
+    threading.Thread(target=_watch_cancel_and_deadline, name="ds-cancel-watch", daemon=True).start()
 
     try:
+        connect_t = min(2.0, max(0.25, rem_ttfb))
+        read_t = max(0.25, rem_ttfb)
         resp = sess.post(
             POLISH_API_URL,
             json=payload,
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            timeout=(2.5, timeout_s),
+            timeout=(connect_t, read_t),
             stream=True,
         )
         with resp_lock:
@@ -2279,9 +2360,13 @@ def _stream_deepseek_once(
         if _is_cancelled(cancel_event, extra_cancel_event):
             ms = round((time.perf_counter() - t0) * 1000, 1)
             return None, None, ms, "cancelled_by_hedge"
+        if timed_out_reason[0] is not None:
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            return None, None, ms, timed_out_reason[0]
         if resp.status_code != 200:
             ms = round((time.perf_counter() - t0) * 1000, 1)
             return None, None, ms, f"HTTP {resp.status_code}"
+        resp.encoding = "utf-8"
 
         chunks: list[str] = []
         usage_raw: dict[str, Any] | None = None
@@ -2290,6 +2375,11 @@ def _stream_deepseek_once(
             if _is_cancelled(cancel_event, extra_cancel_event):
                 ms = round((time.perf_counter() - t0) * 1000, 1)
                 return None, None, ms, "cancelled_by_hedge"
+            now = time.perf_counter()
+            if not local_first_tok.is_set() and now >= effective_ttfb_deadline:
+                return None, None, round((now - t0) * 1000, 1), "first_token_timeout"
+            if now >= effective_total_deadline:
+                return None, None, round((now - t0) * 1000, 1), "total_timeout"
             if not raw_line:
                 continue
             if not raw_line.startswith("data:"):
@@ -2310,17 +2400,23 @@ def _stream_deepseek_once(
                 delta = choices[0].get("delta") or {}
                 piece = delta.get("content")
                 if piece:
+                    if not local_first_tok.is_set():
+                        local_first_tok.set()
                     if first_token_event is not None and not first_token_event.is_set():
                         first_token_event.set()
                     chunks.append(piece)
 
         ms = round((time.perf_counter() - t0) * 1000, 1)
+        if timed_out_reason[0] is not None and not chunks:
+            return None, None, ms, timed_out_reason[0]
         usage_info = parse_deepseek_usage(usage_raw, model=model_used) if usage_raw else None
         return "".join(chunks), usage_info, ms, None
     except Exception as exc:
         ms = round((time.perf_counter() - t0) * 1000, 1)
         if _is_cancelled(cancel_event, extra_cancel_event):
             return None, None, ms, "cancelled_by_hedge"
+        if timed_out_reason[0] is not None:
+            return None, None, ms, timed_out_reason[0]
         return None, None, ms, str(exc)[:120]
     finally:
         done_ev.set()
@@ -2348,19 +2444,32 @@ def _call_deepseek_with_hedge(
     timeout_s: float,
     hedge_after_s: float,
     *,
+    first_token_timeout_s: float | None = None,
     cancel_event: threading.Event | None = None,
 ) -> tuple[str | None, dict[str, Any] | None, float, str | None, bool]:
-    """Stream from DeepSeek with optional TTFB hedging to crush 4-7s off-peak replica stalls."""
+    """Stream from DeepSeek with optional TTFB hedging under one shared wall-clock deadline."""
     t_overall = time.perf_counter()
     if cancel_event is not None and cancel_event.is_set():
         return None, None, 0.0, "cancelled_by_hedge", False
+
+    total_deadline = t_overall + max(0.5, timeout_s)
+    ttfb_s = first_token_timeout_s if first_token_timeout_s is not None else timeout_s
+    ttfb_deadline = min(total_deadline, t_overall + max(0.25, ttfb_s))
+
     if hedge_after_s <= 0:
         content, usage, ms, err = _stream_deepseek_once(
-            payload, api_key, timeout_s, cancel_event=cancel_event
+            payload,
+            api_key,
+            timeout_s,
+            first_token_timeout_s=ttfb_s,
+            ttfb_deadline=ttfb_deadline,
+            total_deadline=total_deadline,
+            cancel_event=cancel_event,
         )
         return content, usage, ms, err, False
 
     first_tok = threading.Event()
+    any_first_tok = threading.Event()
     primary_done = threading.Event()
     cancel_primary = threading.Event()
     cancel_hedge = threading.Event()
@@ -2370,8 +2479,16 @@ def _call_deepseek_with_hedge(
 
     def _run_primary() -> None:
         c, u, ms, err = _stream_deepseek_once(
-            payload, api_key, timeout_s, fresh_session=False,
-            first_token_event=first_tok, cancel_event=cancel_primary, extra_cancel_event=cancel_event,
+            payload,
+            api_key,
+            timeout_s,
+            first_token_timeout_s=ttfb_s,
+            ttfb_deadline=ttfb_deadline,
+            total_deadline=total_deadline,
+            fresh_session=False,
+            first_token_event=first_tok,
+            cancel_event=cancel_primary,
+            extra_cancel_event=cancel_event,
         )
         primary_done.set()
         with winner_lock:
@@ -2384,13 +2501,13 @@ def _call_deepseek_with_hedge(
 
     fut_primary = _PRIMARY_EXECUTOR.submit(_run_primary)
 
-    # Wait up to hedge_after_s for primary to either finish or emit first token.
-    deadline = time.perf_counter() + hedge_after_s
+    # Wait up to hedge_after_s (bounded by ttfb_deadline) for primary to finish or emit first token.
+    hedge_deadline = min(t_overall + hedge_after_s, ttfb_deadline)
     while not primary_done.is_set() and not first_tok.is_set():
         if cancel_event is not None and cancel_event.is_set():
             cancel_primary.set()
             return None, None, round((time.perf_counter() - t_overall) * 1000, 1), "cancelled_by_hedge", False
-        rem = deadline - time.perf_counter()
+        rem = hedge_deadline - time.perf_counter()
         if rem <= 0:
             break
         first_tok.wait(timeout=min(0.05, rem))
@@ -2399,12 +2516,17 @@ def _call_deepseek_with_hedge(
         return winner["content"], winner["usage"], winner["ms"], None, False
 
     if first_tok.is_set():
-        # Primary already streaming tokens — let it finish cleanly with zero extra cost.
+        any_first_tok.set()
+        # Primary already streaming tokens — let it finish within the shared total deadline.
         while not primary_done.is_set():
             if cancel_event is not None and cancel_event.is_set():
                 cancel_primary.set()
                 return None, None, round((time.perf_counter() - t_overall) * 1000, 1), "cancelled_by_hedge", False
-            primary_done.wait(timeout=0.05)
+            now = time.perf_counter()
+            if now >= total_deadline:
+                cancel_primary.set()
+                return None, None, round((now - t_overall) * 1000, 1), "total_timeout", False
+            primary_done.wait(timeout=min(0.05, max(0.01, total_deadline - now)))
         if "content" in winner:
             return winner["content"], winner["usage"], winner["ms"], None, False
         ms_err, err_msg = winner.get("_primary_err", (round((time.perf_counter() - t_overall) * 1000, 1), "primary_failed"))
@@ -2414,11 +2536,25 @@ def _call_deepseek_with_hedge(
         cancel_primary.set()
         return None, None, round((time.perf_counter() - t_overall) * 1000, 1), "cancelled_by_hedge", False
 
-    # Primary stalled past hedge_after_s with zero tokens (or failed fast) — fire one hedged retry on a fresh socket!
+    now = time.perf_counter()
+    if now >= ttfb_deadline:
+        cancel_primary.set()
+        return None, None, round((now - t_overall) * 1000, 1), "first_token_timeout", False
+
+    # Primary stalled past hedge_after_s with zero tokens (or failed fast) — fire one hedged retry on a fresh socket
+    # sharing the same wall-clock first-token and total deadlines.
     def _run_hedge() -> None:
         c, u, ms, err = _stream_deepseek_once(
-            payload, api_key, timeout_s, fresh_session=True,
-            cancel_event=cancel_hedge, extra_cancel_event=cancel_event,
+            payload,
+            api_key,
+            timeout_s,
+            first_token_timeout_s=ttfb_s,
+            ttfb_deadline=ttfb_deadline,
+            total_deadline=total_deadline,
+            fresh_session=True,
+            first_token_event=any_first_tok,
+            cancel_event=cancel_hedge,
+            extra_cancel_event=cancel_event,
         )
         with winner_lock:
             if not winner and err is None and c is not None:
@@ -2436,15 +2572,24 @@ def _call_deepseek_with_hedge(
 
     fut_hedge = _HEDGE_EXECUTOR.submit(_run_hedge)
 
-    # Wait until either succeeds or both finish.
+    # Wait until either succeeds, both fail, or the shared deadline expires.
     while not any_done.is_set():
         if cancel_event is not None and cancel_event.is_set():
             cancel_primary.set()
             cancel_hedge.set()
             return None, None, round((time.perf_counter() - t_overall) * 1000, 1), "cancelled_by_hedge", True
+        if first_tok.is_set():
+            any_first_tok.set()
+        now = time.perf_counter()
+        active_deadline = total_deadline if any_first_tok.is_set() else ttfb_deadline
+        if now >= active_deadline:
+            cancel_primary.set()
+            cancel_hedge.set()
+            err_name = "total_timeout" if any_first_tok.is_set() else "first_token_timeout"
+            return None, None, round((now - t_overall) * 1000, 1), err_name, True
         if fut_primary.done() and fut_hedge.done():
             break
-        any_done.wait(timeout=0.02)
+        any_done.wait(timeout=min(0.02, max(0.005, active_deadline - now)))
 
     if "content" in winner:
         return winner["content"], winner["usage"], winner["ms"], None, bool(winner.get("hedged"))
@@ -2629,11 +2774,8 @@ def polish_with_deepseek_adaptive(
     temp = {"light": 0.1, "medium": 0.18, "restructure": 0.2, "inline_replace": 0.08}.get(mode, 0.1)
     outline_tokens = 512 if mode == "restructure" else 0
     max_tokens = max(256, min(4096, len(pre_fixed_text) * 2 + 192)) + outline_tokens
-    timeout_s = 25.0 if len(pre_fixed_text) >= 800 else (16.0 if mode == "restructure" and len(pre_fixed_text) >= 200 else 10.0)
-    hedge_after_s = (
-        0.0
-        if POLISH_HEDGE_SEC <= 0
-        else (max(2.6, POLISH_HEDGE_SEC) if len(pre_fixed_text) >= 160 else POLISH_HEDGE_SEC)
+    first_token_timeout_s, timeout_s, hedge_after_s = _polish_timeout_budget(
+        len(pre_fixed_text), mode
     )
 
     payload = {
@@ -2655,13 +2797,19 @@ def polish_with_deepseek_adaptive(
             payload,
             api_key,
             timeout_s,
+            first_token_timeout_s=first_token_timeout_s,
             first_token_event=early.first_token,
             cancel_event=early.cancelled,
             extra_cancel_event=cancel_event,
         )
     else:
         content_raw, usage_info, ms, err, hedged = _call_deepseek_with_hedge(
-            payload, api_key, timeout_s, hedge_after_s, cancel_event=cancel_event
+            payload,
+            api_key,
+            timeout_s,
+            hedge_after_s,
+            first_token_timeout_s=first_token_timeout_s,
+            cancel_event=cancel_event,
         )
     if hedged:
         signals = {**signals, "hedged": True}
@@ -2674,7 +2822,11 @@ def polish_with_deepseek_adaptive(
                 user_parts[-1] = _restructure_reminder(False)
                 payload["messages"][1]["content"] = "\n".join(user_parts)
                 redo_raw, redo_usage, redo_ms, redo_err = _stream_deepseek_once(
-                    payload, api_key, timeout_s, cancel_event=cancel_event
+                    payload,
+                    api_key,
+                    timeout_s,
+                    first_token_timeout_s=first_token_timeout_s,
+                    cancel_event=cancel_event,
                 )
                 ms = round(ms + redo_ms, 1)
                 if redo_err is None and redo_raw:

@@ -10,22 +10,44 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var hasRepliedToTermination = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        menuBarManager?.installStatusItem()
         menuBarManager?.applyActivationPolicy()
+
+        let hasCompletedOnboarding = UserDefaults.standard.bool(forKey: OnboardingSettings.completedV2Key)
+        if !hasCompletedOnboarding {
+            DispatchQueue.main.async {
+                WindowManager.shared.openMainWindow()
+            }
+            return
+        }
+
+        // Open the launcher panel on manual app launches; stay quiet on automatic login-item start.
+        if !Self.wasLaunchedAsLoginItem() {
+            DispatchQueue.main.async { [weak self] in
+                self?.menuBarManager?.openLauncherPanel()
+            }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let menuBarManager, !menuBarManager.isMenuBarOnly {
-            if WindowManager.shared.currentMainWindow() != nil {
-                WindowManager.shared.showMainWindow()
-                return false
-            }
-
-            WindowManager.shared.prepareForUserRequestedMainWindow()
-            NotificationCenter.default.post(name: .showMainWindowRequested, object: nil)
+        let hasCompletedOnboarding = UserDefaults.standard.bool(forKey: OnboardingSettings.completedV2Key)
+        if !hasCompletedOnboarding {
+            WindowManager.shared.openMainWindow()
             return false
         }
 
-        return true
+        menuBarManager?.openLauncherPanel()
+        return false
+    }
+
+    private static func wasLaunchedAsLoginItem() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+            event.eventID == kAEOpenApplication,
+            let propData = event.paramDescriptor(forKeyword: keyAEPropData)
+        else {
+            return false
+        }
+        return propData.enumCodeValue == keyAELaunchedAsLogInItem
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

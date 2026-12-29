@@ -105,6 +105,25 @@ struct SettingsView: View {
                 }
                 .searchAnchor(.pasteLastEnhanced)
 
+                LabeledContent("Open Quick History") {
+                    HStack(spacing: 8) {
+                        ShortcutRecorder(action: .openQuickHistory) {
+                            recordingShortcutManager.updateShortcutStatus()
+                        }
+                        .controlSize(.small)
+
+                        Button {
+                            ShortcutStore.removeShortcutStorage(for: .openQuickHistory)
+                            recordingShortcutManager.updateShortcutStatus()
+                        } label: {
+                            AppIcon("arrow.counterclockwise", size: 13, tint: AppIconTint.neutral)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Reset to default (⌃⌥H)")
+                    }
+                }
+                .searchAnchor(.quickHistoryShortcut)
+
                 LabeledContent("Retry Last Transcription") {
                     ShortcutRecorder(action: .retryLastTranscription) {
                         recordingShortcutManager.updateShortcutStatus()
@@ -257,8 +276,13 @@ struct SettingsView: View {
             }
 
             SettingsSection("General") {
-                Toggle("Hide Dock Icon", isOn: $menuBarManager.isMenuBarOnly)
-                    .searchAnchor(.hideDockIcon)
+                Toggle(isOn: $menuBarManager.isMenuBarOnly) {
+                    HStack(spacing: 4) {
+                        Text("Menu Bar Only (Hide Dock Icon)")
+                        InfoTip("Runs in the menu bar without opening the main window at launch or showing a Dock icon.")
+                    }
+                }
+                .searchAnchor(.hideDockIcon)
 
                 Toggle(
                     String(localized: "Launch at Login"),

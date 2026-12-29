@@ -158,7 +158,12 @@ struct MurmurApp: App {
 
         let menuBarManager = MenuBarManager()
         _menuBarManager = StateObject(wrappedValue: menuBarManager)
-        menuBarManager.configure(engine: engine)
+        menuBarManager.configure(engine: engine, recorderUIManager: recorderUIManager)
+        QuickHistoryController.shared.configure(
+            modelContext: resolvedContainer.mainContext,
+            engine: engine,
+            recorderUIManager: recorderUIManager
+        )
 
         let activeWindowService = ActiveWindowService.shared
         _activeWindowService = StateObject(wrappedValue: activeWindowService)
@@ -171,6 +176,25 @@ struct MurmurApp: App {
 
         appDelegate.menuBarManager = menuBarManager
         appDelegate.engine = engine
+
+        let capturedDelegate = appDelegate
+        WindowManager.shared.registerMainWindowFactory { [weak capturedDelegate] in
+            let rootView = MurmurMainWindowRootView(
+                engine: engine,
+                whisperModelManager: whisperModelManager,
+                fluidAudioModelManager: fluidAudioModelManager,
+                transcriptionModelManager: transcriptionModelManager,
+                recorderUIManager: recorderUIManager,
+                recordingShortcutManager: recordingShortcutManager,
+                menuBarManager: menuBarManager,
+                mainWindowNavigation: MainWindowNavigation.shared,
+                aiService: aiService,
+                enhancementService: enhancementService,
+                container: resolvedContainer,
+                appDelegate: capturedDelegate
+            )
+            return NSHostingController(rootView: rootView)
+        }
 
         ClipboardWatcher.shared.refresh()
         AgentAskCenter.shared.start(recordingState: engine.$recordingState.eraseToAnyPublisher())
@@ -191,6 +215,13 @@ struct MurmurApp: App {
             await SessionMetricMigrationService.shared.runOutcomeBackfillIfNeeded(
                 modelContainer: resolvedContainer)?.value
             TranscriptionAutoCleanupService.shared.startMonitoring(modelContext: mainContext)
+            if UserDefaults.standard.bool(forKey: OnboardingSettings.completedV2Key),
+                !UserDefaults.standard.bool(forKey: CleanupSettingsKeys.isTranscriptionCleanupEnabled),
+                UserDefaults.standard.bool(forKey: CleanupSettingsKeys.isAudioCleanupEnabled)
+            {
+                await AudioCleanupManager.shared.runAutomaticCleanupIfNeeded(modelContext: mainContext)
+                AudioCleanupManager.shared.startAutomaticCleanup(modelContext: mainContext)
+            }
 
             let tokenBackfillTask = SessionMetricMigrationService.shared.runEnhancementTokenBackfillIfNeeded(
                 modelContainer: resolvedContainer)
@@ -360,34 +391,10 @@ struct MurmurApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: AppWindowLayout.defaultWidth, height: AppWindowLayout.defaultHeight)
         .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
         .commands {
             CommandGroup(replacing: .newItem) {}
         }
-
-        MenuBarExtra(isInserted: $showMenuBarIcon) {
-            MenuBarView()
-                .environmentObject(engine)
-                .environmentObject(whisperModelManager)
-                .environmentObject(fluidAudioModelManager)
-                .environmentObject(transcriptionModelManager)
-                .environmentObject(recorderUIManager)
-                .environmentObject(recordingShortcutManager)
-                .environmentObject(menuBarManager)
-                .environmentObject(mainWindowNavigation)
-                .environmentObject(aiService)
-                .environmentObject(enhancementService)
-        } label: {
-            let image: NSImage = {
-                let ratio = $0.size.height / $0.size.width
-                $0.size.height = 22
-                $0.size.width = 22 / ratio
-                return $0
-            }(NSImage(named: "menuBarIcon")!)
-
-            Image(nsImage: image)
-                .background(MainWindowRequestBridge(menuBarManager: menuBarManager))
-        }
-        .menuBarExtraStyle(.menu)
 
         #if DEBUG
             WindowGroup("Debug") {
@@ -446,26 +453,66 @@ struct MurmurApp: App {
     }
 }
 
-private struct MainWindowRequestBridge: View {
-    @Environment(\.openWindow) private var openWindow
+private struct MurmurMainWindowRootView: View {
+    let engine: MurmurEngine
+    let whisperModelManager: WhisperModelManager
+    let fluidAudioModelManager: FluidAudioModelManager
+    let transcriptionModelManager: TranscriptionModelManager
+    let recorderUIManager: RecorderUIManager
+    let recordingShortcutManager: RecordingShortcutManager
     let menuBarManager: MenuBarManager
+    let mainWindowNavigation: MainWindowNavigation
+    let aiService: AIService
+    let enhancementService: AIEnhancementService
+    let container: ModelContainer
+    weak var appDelegate: AppDelegate?
+
+    @AppStorage(OnboardingSettings.completedV2Key) private var hasCompletedOnboardingV2 = false
 
     var body: some View {
-        Color.clear
-            .frame(width: 0, height: 0)
-            .onReceive(NotificationCenter.default.publisher(for: .showMainWindowRequested)) { _ in
-                let existingWindow = WindowManager.shared.currentMainWindow()
-
-                if existingWindow == nil {
-                    menuBarManager.activateForPresentedWindow()
-                    WindowManager.shared.prepareForUserRequestedMainWindow()
-                    openWindow(id: AppWindowID.main)
-                } else {
-                    menuBarManager.activateForPresentedWindow()
-                    openWindow(id: AppWindowID.main)
-                    WindowManager.shared.showMainWindow()
-                }
+        Group {
+            if hasCompletedOnboardingV2 {
+                ContentView()
+                    .environmentObject(engine)
+                    .environmentObject(whisperModelManager)
+                    .environmentObject(fluidAudioModelManager)
+                    .environmentObject(transcriptionModelManager)
+                    .environmentObject(recorderUIManager)
+                    .environmentObject(recordingShortcutManager)
+                    .environmentObject(menuBarManager)
+                    .environmentObject(mainWindowNavigation)
+                    .environmentObject(aiService)
+                    .environmentObject(enhancementService)
+                    .modelContainer(container)
+                    .onAppear {
+                        if let pendingURL = appDelegate?.pendingOpenFileURL {
+                            NotificationCenter.default.post(
+                                name: .navigateToDestination, object: nil,
+                                userInfo: ["destination": "Transcribe Audio"])
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                NotificationCenter.default.post(
+                                    name: .openFileForTranscription, object: nil, userInfo: ["url": pendingURL])
+                            }
+                            appDelegate?.pendingOpenFileURL = nil
+                        }
+                    }
+            } else {
+                OnboardingView(hasCompletedOnboardingV2: $hasCompletedOnboardingV2)
+                    .environmentObject(engine)
+                    .environmentObject(whisperModelManager)
+                    .environmentObject(fluidAudioModelManager)
+                    .environmentObject(transcriptionModelManager)
+                    .environmentObject(recorderUIManager)
+                    .environmentObject(aiService)
+                    .environmentObject(enhancementService)
+                    .frame(
+                        minWidth: AppWindowLayout.minimumWidth,
+                        maxWidth: .infinity,
+                        minHeight: AppWindowLayout.minimumHeight,
+                        maxHeight: .infinity
+                    )
             }
+        }
     }
 }
 

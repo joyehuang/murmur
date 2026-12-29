@@ -54,14 +54,60 @@ class WindowManager: NSObject {
     private weak var mainWindow: NSWindow?
     private var didApplyInitialPlacement = false
     private var shouldShowNextConfiguredMainWindow = false
+    private var hasPendingMainWindowRequest = false
+    private var mainWindowFactory: (() -> NSViewController)?
+    private var showMainWindowObserver: NSObjectProtocol?
 
     private override init() {
         super.init()
+        showMainWindowObserver = NotificationCenter.default.addObserver(
+            forName: .showMainWindowRequested,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.openMainWindow()
+        }
+    }
+
+    deinit {
+        if let showMainWindowObserver {
+            NotificationCenter.default.removeObserver(showMainWindowObserver)
+        }
+    }
+
+    func registerMainWindowFactory(_ factory: @escaping () -> NSViewController) {
+        mainWindowFactory = factory
     }
 
     func prepareForUserRequestedMainWindow() {
         guard !shouldShowNextConfiguredMainWindow else { return }
         shouldShowNextConfiguredMainWindow = true
+    }
+
+    func requestMainWindowPresentation() {
+        hasPendingMainWindowRequest = true
+        NotificationCenter.default.post(name: .showMainWindowRequested, object: nil)
+    }
+
+    func consumePendingMainWindowRequest() -> Bool {
+        guard hasPendingMainWindowRequest else { return false }
+        hasPendingMainWindowRequest = false
+        return true
+    }
+
+    @discardableResult
+    func openMainWindow() -> NSWindow? {
+        hasPendingMainWindowRequest = false
+        if let existing = showMainWindow() {
+            return existing
+        }
+
+        guard let factory = mainWindowFactory else { return nil }
+        let controller = factory()
+        let window = NSWindow(contentViewController: controller)
+        prepareForUserRequestedMainWindow()
+        configureWindow(window)
+        return window
     }
 
     func configureWindow(_ window: NSWindow) {

@@ -61,6 +61,11 @@ final class PersistentQuickPanel: NSPanel {
             return
         }
 
+        if hasActiveMarkedText {
+            super.sendEvent(event)
+            return
+        }
+
         if event.keyCode == 53 {
             performEscapeAction()
             return
@@ -71,6 +76,11 @@ final class PersistentQuickPanel: NSPanel {
         }
 
         super.sendEvent(event)
+    }
+
+    private var hasActiveMarkedText: Bool {
+        guard let client = firstResponder as? NSTextInputClient else { return false }
+        return client.hasMarkedText()
     }
 
     override func keyDown(with event: NSEvent) {

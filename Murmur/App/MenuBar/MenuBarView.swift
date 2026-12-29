@@ -126,9 +126,9 @@ struct MenuBarView: View {
             Button("Quick History") {
                 menuBarManager.openQuickHistory()
             }
-            .keyboardShortcut("h", modifiers: [.command, .shift])
+            .keyboardShortcut("h", modifiers: [.control, .option])
 
-            Button(menuBarManager.isMenuBarOnly ? "Show Dock Icon" : "Hide Dock Icon") {
+            Button(menuBarManager.isMenuBarOnly ? "Show Dock Icon" : "Menu Bar Only") {
                 let shouldShowMainWindow = menuBarManager.isMenuBarOnly
                 menuBarManager.toggleMenuBarOnly()
 
@@ -148,6 +148,10 @@ struct MenuBarView: View {
             .disabled(launchAtLoginManager.isUpdating)
 
             Divider()
+
+            Button("Open Murmur") {
+                showMainWindow()
+            }
 
             Button("Settings") {
                 showMainWindowAndNavigate(to: "Settings")

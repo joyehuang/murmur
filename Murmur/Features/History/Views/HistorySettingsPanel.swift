@@ -25,15 +25,25 @@ struct HistorySettingsPanel: View {
             SettingsPanelContent {
                 SettingsSection {
                     LabeledContent("Open Quick History") {
-                        ShortcutRecorder(action: .openQuickHistory)
-                            .controlSize(.small)
+                        HStack(spacing: 8) {
+                            ShortcutRecorder(action: .openQuickHistory)
+                                .controlSize(.small)
+
+                            Button {
+                                ShortcutStore.removeShortcutStorage(for: .openQuickHistory)
+                            } label: {
+                                AppIcon("arrow.counterclockwise", size: 13, tint: AppIconTint.neutral)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Reset to default (⌃⌥H)")
+                        }
                     }
                     .searchAnchor(.quickHistoryShortcut)
                 } header: {
                     sectionHeader(
                         "Quick History",
                         tip:
-                            "Open recent transcriptions without opening the main Murmur window. Search, select, and press Return to paste into your current app."
+                            "Search both dictations and murmurs without opening the main Murmur window. Press Return to paste straight into your current app."
                     )
                 }
 

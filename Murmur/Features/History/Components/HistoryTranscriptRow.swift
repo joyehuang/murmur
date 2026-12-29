@@ -109,6 +109,7 @@ struct HistoryTranscriptRow: View {
     var onToggleCheck: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
     var onPaste: (() -> Void)? = nil
+    var linkedMurmurKind: MurmurKind? = nil
     /// A click anywhere on the row outside its buttons.
     let onOpen: () -> Void
 
@@ -144,11 +145,28 @@ struct HistoryTranscriptRow: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(failed ? state.tint : AppTheme.Text.primary)
                     .lineLimit(1)
-                if !lines.preview.isEmpty {
-                    Text(lines.preview)
-                        .font(.callout)
-                        .foregroundStyle(AppTheme.Text.secondary)
-                        .lineLimit(1)
+                if linkedMurmurKind != nil || !lines.preview.isEmpty {
+                    HStack(spacing: 6) {
+                        if let linkedMurmurKind {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(linkedMurmurKind.color)
+                                    .frame(width: 6, height: 6)
+                                Text(linkedMurmurKind.title)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(AppTheme.Text.secondary)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(AppTheme.Surface.subtle))
+                        }
+                        if !lines.preview.isEmpty {
+                            Text(lines.preview)
+                                .font(.callout)
+                                .foregroundStyle(AppTheme.Text.secondary)
+                                .lineLimit(1)
+                        }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -274,7 +274,7 @@ class RecordingShortcutManager: ObservableObject {
                 enhancementService: engine.enhancementService
             )
         case .openQuickHistory:
-            QuickHistoryController.shared.show(modelContext: engine.modelContext, engine: engine)
+            QuickHistoryController.shared.toggle(modelContext: engine.modelContext, engine: engine)
         case .quickAddToDictionary:
             DictionaryQuickAddManager.shared.toggle(modelContainer: engine.modelContext.container)
         default:

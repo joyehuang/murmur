@@ -44,7 +44,8 @@ class OpenAICompatibleTranscriptionService {
                     polishMs: decoded.polish_ms,
                     polishMode: decoded.polish_mode,
                     polishError: decoded.polish_error,
-                    hookRoute: decoded.hook?.route
+                    hookRoute: decoded.hook?.route,
+                    utteranceID: decoded.id
                 ),
                 for: audioURL)
             return decoded.text
@@ -127,6 +128,7 @@ class OpenAICompatibleTranscriptionService {
     }
 
     private struct TranscriptionResponse: Decodable {
+        let id: String?
         let text: String
         let language: String?
         let duration: Double?

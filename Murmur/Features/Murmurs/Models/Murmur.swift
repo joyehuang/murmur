@@ -21,6 +21,8 @@ struct Murmur: Identifiable, Hashable, Codable, Sendable {
     /// What was selected or copied when it was said.
     var selection: String? = nil
     var clipboard: String? = nil
+    /// Backend `personal_utterances.id` when this murmur came from a speech capture.
+    var utteranceID: String? = nil
 
     var origin: SourceDevice { SourceDevice(serverValue: sourceDevice ?? device) }
 

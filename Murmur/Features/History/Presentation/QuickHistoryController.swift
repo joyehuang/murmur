@@ -12,6 +12,10 @@ final class QuickHistoryController: NSObject {
     private var lastExternalApplication: NSRunningApplication?
     private var activationObserver: NSObjectProtocol?
 
+    private weak var configuredEngine: MurmurEngine?
+    private weak var configuredRecorderUIManager: RecorderUIManager?
+    private var configuredModelContext: ModelContext?
+
     private override init() {
         super.init()
 
@@ -42,26 +46,68 @@ final class QuickHistoryController: NSObject {
         }
     }
 
+    func configure(
+        modelContext: ModelContext,
+        engine: MurmurEngine,
+        recorderUIManager: RecorderUIManager
+    ) {
+        configuredModelContext = modelContext
+        configuredEngine = engine
+        configuredRecorderUIManager = recorderUIManager
+    }
+
+    var isVisible: Bool {
+        panel?.isVisible == true
+    }
+
+    func toggle() {
+        guard let modelContext = configuredModelContext, let engine = configuredEngine else { return }
+        toggle(modelContext: modelContext, engine: engine)
+    }
+
+    func show() {
+        guard let modelContext = configuredModelContext, let engine = configuredEngine else { return }
+        show(modelContext: modelContext, engine: engine)
+    }
+
+    func toggle(modelContext: ModelContext, engine: MurmurEngine) {
+        if let panel, panel.isVisible {
+            dismiss()
+            return
+        }
+        show(modelContext: modelContext, engine: engine)
+    }
+
     func show(modelContext: ModelContext, engine: MurmurEngine) {
+        configuredModelContext = modelContext
+        configuredEngine = engine
+        targetApplication = resolvedTargetApplication()
+
         if let panel {
+            panel.orderFrontRegardless()
             panel.makeKeyAndOrderFront(nil)
             viewModel?.reload()
             return
         }
 
-        targetApplication = resolvedTargetApplication()
-
         guard let enhancementService = engine.enhancementService else {
-            // Quick History's detail actions require the enhancement service.
-            // Do not crash if an engine is intentionally configured without it.
             return
         }
 
         let viewModel = QuickHistoryViewModel(modelContext: modelContext)
         let rootView = QuickHistoryView(
                 viewModel: viewModel,
-                onPaste: { [weak self] transcription in
-                    self?.paste(transcription)
+                onPaste: { [weak self] item in
+                    self?.paste(item)
+                },
+                onRunCommand: { [weak self] command in
+                    self?.execute(command)
+                },
+                onSaveMurmur: { text in
+                    _ = MurmurStore.shared.add(text: text, source: "text")
+                },
+                onRecordVoiceMurmur: { [weak self] in
+                    self?.startVoiceMurmur()
                 },
                 onDismiss: { [weak self] in
                     self?.dismiss()
@@ -73,7 +119,7 @@ final class QuickHistoryController: NSObject {
 
         let hostingController = NSHostingController(rootView: rootView)
         let panel = PersistentQuickPanel(
-            size: NSSize(width: 680, height: 470),
+            size: NSSize(width: 680, height: 500),
             positionDefaultsKey: "MurmurHistoryQuickAccessOrigin"
         )
         panel.onEscape = { [weak self] in
@@ -90,7 +136,14 @@ final class QuickHistoryController: NSObject {
 
         self.panel = panel
         self.viewModel = viewModel
+        panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
+    }
+
+    func showComposer() {
+        show()
+        viewModel?.isShowingDetail = false
+        viewModel?.isComposingMurmur = true
     }
 
     func dismiss() {
@@ -109,6 +162,19 @@ final class QuickHistoryController: NSObject {
     private func handlePanelKeyDown(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
 
+        // ⌘, opens Settings directly from anywhere in the launcher panel.
+        if event.keyCode == 43, modifiers == [.command] {
+            if let settings = MurmurLauncherCommand.all.first(where: { $0.id == .openSettings }) {
+                execute(settings)
+                return true
+            }
+        }
+
+        // Let the inline Murmur composer handle Return and arrow keys natively.
+        if viewModel?.isComposingMurmur == true {
+            return false
+        }
+
         switch event.keyCode {
         case 125 where viewModel?.isShowingDetail == false:
             viewModel?.moveSelection(by: 1)
@@ -118,11 +184,14 @@ final class QuickHistoryController: NSObject {
             return true
         case 36, 76:
             if modifiers.contains(.command) {
-                guard viewModel?.selectedTranscription != nil else { return true }
-                viewModel?.isShowingInfo = false
-                viewModel?.isShowingDetail = true
+                if let command = viewModel?.selectedCommand {
+                    execute(command)
+                } else if viewModel?.selectedItem != nil {
+                    viewModel?.isShowingInfo = false
+                    viewModel?.isShowingDetail = true
+                }
             } else {
-                pasteSelectedTranscription()
+                handleReturnAction()
             }
             return true
         default:
@@ -130,27 +199,110 @@ final class QuickHistoryController: NSObject {
         }
     }
 
-    private func pasteSelectedTranscription() {
-        guard let transcription = viewModel?.transcriptionForPaste() else { return }
-        performPaste(transcription)
+    private func handleReturnAction() {
+        guard let action = viewModel?.actionForReturn() else { return }
+        switch action {
+        case .command(let command):
+            execute(command)
+        case .paste(let item):
+            performPaste(item)
+        }
     }
 
-    private func paste(_ requestedTranscription: Transcription) {
-        guard
-            let transcription = viewModel?.transcriptionForPaste(
-                preferredID: requestedTranscription.id
+    func execute(_ command: MurmurLauncherCommand) {
+        switch command.id {
+        case .addMurmur:
+            viewModel?.isShowingDetail = false
+            viewModel?.isShowingInfo = false
+            viewModel?.isComposingMurmur = true
+
+        case .recordMurmur:
+            startVoiceMurmur()
+
+        case .toggleRecorder:
+            dismiss()
+            if let recorderUIManager = configuredRecorderUIManager {
+                recorderUIManager.handleToggleRecorderPanelNotification()
+            } else {
+                NotificationCenter.default.post(name: .toggleRecorderPanel, object: nil)
+            }
+
+        case .quickAddDictionary:
+            guard let modelContext = configuredModelContext else { return }
+            dismiss()
+            DispatchQueue.main.async {
+                DictionaryQuickAddManager.shared.show(modelContainer: modelContext.container)
+            }
+
+        case .retryLastTranscription:
+            guard let modelContext = configuredModelContext, let engine = configuredEngine else { return }
+            dismiss()
+            LastTranscriptionService.retryLastTranscription(
+                from: modelContext,
+                transcriptionModelManager: engine.transcriptionModelManager,
+                serviceRegistry: engine.serviceRegistry,
+                enhancementService: engine.enhancementService
             )
-        else {
+
+        case .copyLastTranscription:
+            guard let modelContext = configuredModelContext else { return }
+            dismiss()
+            LastTranscriptionService.copyLastTranscription(from: modelContext)
+
+        case .openSettings:
+            openMainWindow(destination: .settings)
+
+        case .openDictionary:
+            openMainWindow(destination: .dictionary)
+
+        case .openModes:
+            openMainWindow(destination: .modes)
+
+        case .openModels:
+            openMainWindow(destination: .models)
+
+        case .openAudio:
+            openMainWindow(destination: .audio)
+
+        case .openFullWindow:
+            openMainWindow(destination: .history)
+
+        case .quitMurmur:
+            dismiss()
+            NSApplication.shared.terminate(nil)
+        }
+    }
+
+    private func startVoiceMurmur() {
+        dismiss()
+        MurmurCaptureState.shared.armNext()
+        if let recorderUIManager = configuredRecorderUIManager {
+            recorderUIManager.handleToggleRecorderPanelNotification()
+        } else {
+            NotificationCenter.default.post(name: .toggleRecorderPanel, object: nil)
+        }
+    }
+
+    private func openMainWindow(destination: ViewType) {
+        dismiss()
+        MainWindowNavigation.shared.navigate(to: destination)
+        WindowManager.shared.openMainWindow()
+    }
+
+    private func paste(_ requestedItem: QuickHistoryItem) {
+        guard let item = viewModel?.itemForPaste(preferredID: requestedItem.id) else {
             return
         }
 
-        performPaste(transcription)
+        performPaste(item)
     }
 
-    private func performPaste(_ transcription: Transcription) {
-        if transcription.historyEntryState.isUntranscribed {
+    private func performPaste(_ item: QuickHistoryItem) {
+        if case .transcription(let transcription, _) = item,
+            transcription.historyEntryState.isUntranscribed
+        {
             if transcription.availableHistoryAudioURL != nil {
-                viewModel?.selectedID = transcription.id
+                viewModel?.selectedID = item.id
                 viewModel?.isShowingInfo = false
                 viewModel?.isShowingDetail = true
                 NotificationManager.shared.showNotification(
@@ -166,13 +318,25 @@ final class QuickHistoryController: NSObject {
             return
         }
 
-        let text = transcription.preferredHistoryText
-        let targetApplication = resolvedTargetApplication() ?? targetApplication
+        let text = item.pasteText
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+
+        let target: NSRunningApplication? = {
+            if let captured = self.targetApplication, !captured.isTerminated {
+                return captured
+            }
+            return resolvedTargetApplication()
+        }()
         self.targetApplication = nil
         dismiss()
 
-        targetApplication?.activate(options: [.activateIgnoringOtherApps])
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+        let alreadyFrontmost =
+            target != nil
+            && NSWorkspace.shared.frontmostApplication?.processIdentifier == target?.processIdentifier
+        if !alreadyFrontmost {
+            target?.activate(options: [.activateIgnoringOtherApps])
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (alreadyFrontmost ? 0.05 : 0.14)) {
             CursorPaster.pasteAtCursor(text)
         }
     }
@@ -204,6 +368,8 @@ final class QuickHistoryController: NSObject {
     private func handleEscape() {
         if viewModel?.isShowingInfo == true {
             viewModel?.isShowingInfo = false
+        } else if viewModel?.isComposingMurmur == true {
+            viewModel?.isComposingMurmur = false
         } else if viewModel?.isShowingDetail == true {
             viewModel?.isShowingDetail = false
         } else if viewModel?.searchText.isEmpty == false {

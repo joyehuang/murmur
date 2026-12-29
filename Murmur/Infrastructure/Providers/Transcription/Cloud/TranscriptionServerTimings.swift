@@ -10,8 +10,10 @@ struct TranscriptionServerTiming: Equatable, Sendable {
     var polishError: String? = nil
     /// Where the user's post-transcribe script sent the text: `paste`, `murmur` or `none`.
     var hookRoute: String? = nil
+    /// Backend `personal_utterances.id` for correlating dictations with synced murmurs.
+    var utteranceID: String? = nil
 
-    var isEmpty: Bool { asrMs == nil && polishMs == nil && polishMode == nil && hookRoute == nil }
+    var isEmpty: Bool { asrMs == nil && polishMs == nil && polishMode == nil && hookRoute == nil && utteranceID == nil }
 }
 
 /// Hands server timings from the transcription service back to whoever saves the `Transcription`,

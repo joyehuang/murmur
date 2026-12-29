@@ -12,11 +12,12 @@ struct HistorySearchHeader<Accessory: View>: View {
     @Binding var searchText: String
     let searchFocus: FocusState<Bool>.Binding
     var isSearching = false
+    var placeholder: LocalizedStringKey = "Search transcriptions..."
     @ViewBuilder let accessory: () -> Accessory
 
     var body: some View {
         HStack(spacing: 14) {
-            TextField("Search transcriptions...", text: $searchText)
+            TextField(placeholder, text: $searchText)
                 .textFieldStyle(.plain)
                 .font(.title3)
                 .focused(searchFocus)

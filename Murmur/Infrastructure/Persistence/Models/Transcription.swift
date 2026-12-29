@@ -90,6 +90,9 @@ final class Transcription {
         } else {
             serverPolishMode = timing.polishMode
         }
+        if remoteID == nil, let utteranceID = timing.utteranceID, !utteranceID.isEmpty {
+            remoteID = utteranceID
+        }
     }
 
     /// Compact timing line, e.g. `71.1s · ASR 1.33s · Polish 1.18s`; nil when the server reported nothing.

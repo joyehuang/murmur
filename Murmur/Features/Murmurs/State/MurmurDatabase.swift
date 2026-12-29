@@ -229,6 +229,7 @@ final class MurmurDatabase: @unchecked Sendable {
         merged.clientID = remote.clientID ?? local.clientID
         merged.selection = remote.selection ?? local.selection
         merged.clipboard = remote.clipboard ?? local.clipboard
+        merged.utteranceID = remote.utteranceID ?? local.utteranceID
         merged.synced = true
         return merged
     }
