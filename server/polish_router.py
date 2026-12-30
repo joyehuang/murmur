@@ -143,7 +143,7 @@ def decide_polish_level(
     """Return {mode, ms, probs, self_correction, engine} or {error, ms}."""
     key = load_decision_api_key()
     if not key:
-        return {"error": "no_decision_key", "ms": 0.0}
+        return {"error": "no_decision_key", "ms": 0.0, "request_sent": False}
     tier, _hint = classify_app_context(app_name, bundle_id)
     sig = signals or {}
     input_text = "\n".join(
@@ -160,6 +160,7 @@ def decide_polish_level(
         "questions": POLISH_LEVEL_QUESTIONS,
     }
     t0 = time.perf_counter()
+    usage: dict[str, Any] = {}
     try:
         resp = _session().post(
             DECISION_API_URL,
@@ -169,16 +170,19 @@ def decide_polish_level(
         )
         ms = round((time.perf_counter() - t0) * 1000, 1)
         if resp.status_code != 200:
-            return {"error": f"HTTP {resp.status_code}", "ms": ms}
-        answers = resp.json().get("answers") or {}
+            return {"error": f"HTTP {resp.status_code}", "ms": ms, "engine": DECISION_MODEL, "request_sent": True}
+        body = resp.json()
+        answers = body.get("answers") or {}
+        if isinstance(body.get("usage"), dict):
+            usage = body["usage"]
     except Exception as exc:
-        return {"error": str(exc)[:100], "ms": round((time.perf_counter() - t0) * 1000, 1)}
+        return {"error": str(exc)[:100], "ms": round((time.perf_counter() - t0) * 1000, 1), "engine": DECISION_MODEL, "request_sent": True}
     lvl = answers.get("polish_level") or {}
     choice = str(lvl.get("choice") or "")
     probs = {k: round(float(v), 3) for k, v in (lvl.get("probabilities") or {}).items()}
     p_corr = float((answers.get("has_self_correction") or {}).get("noul", 0.0))
     if choice not in _VALID:
-        return {"error": f"bad_choice:{choice}", "ms": ms}
+        return {"error": f"bad_choice:{choice}", "ms": ms, "engine": DECISION_MODEL, "usage": usage, "request_sent": True}
     mode = choice
     units = int(sig.get("units") or 0)
     # Calibration:
@@ -202,6 +206,8 @@ def decide_polish_level(
         "ms": ms,
         "engine": DECISION_MODEL,
         "app_tier": tier,
+        "usage": usage,
+        "request_sent": True,
     }
 
 
@@ -292,7 +298,7 @@ def route_and_polish(
     try:
         decision = dec_future.result(timeout=ROUTER_TIMEOUT_SEC + 0.3)
     except FutureTimeout:
-        decision = {"error": "timeout", "ms": round((time.perf_counter() - t0) * 1000, 1)}
+        decision = {"error": "timeout", "ms": round((time.perf_counter() - t0) * 1000, 1), "engine": DECISION_MODEL, "request_sent": True}
     router: dict[str, Any] = {"heuristic": heuristic_mode, "speculated": spec_modes, **decision}
     target = decision.get("mode") or heuristic_mode
     chosen = target if target in futures else next(

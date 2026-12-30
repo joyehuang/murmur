@@ -50,6 +50,7 @@ import post_transcribe
 import owner_profile
 import spoken_domains
 import polish_router
+import tm_reporter
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PERSONAL_INPUT_DIR", str(Path.home() / "personal-input")))
@@ -95,6 +96,7 @@ POLISH_KEY_FILE = Path(os.environ.get("POLISH_KEY_FILE", str(Path.home() / ".con
 DEEPSEEK_BALANCE_URL = os.environ.get("DEEPSEEK_BALANCE_URL", "https://api.deepseek.com/user/balance")
 DEEPSEEK_BALANCE_CACHE_TTL_SEC = max(10, int(os.environ.get("DEEPSEEK_BALANCE_CACHE_TTL_SEC", "60")))
 USAGE_JSONL_PATH = DATA_DIR / "deepseek-usage.jsonl"
+MODEL_USAGE_JSONL_PATH = DATA_DIR / "model-usage.jsonl"
 DEVICE_NAME = os.environ.get("DEVICE_NAME", "mac")
 # Optional: hand a murmur to your own agent via SSH, local CLI, or Webhook.
 # Keeps JOJO_* env vars compatible so existing passwordless SSH setups continue working untouched.
@@ -775,7 +777,285 @@ def record_deepseek_usage(
                 )
     except Exception as exc:
         print(f"[deepseek-usage] persist warn: {str(exc)[:120]}", flush=True)
+    else:
+        if "tm_usage_reporter" in globals() and tm_usage_reporter is not None:
+            tm_usage_reporter.notify()
     return event
+
+
+def parse_gemini_decision_usage(
+    usage_obj: Any,
+    model: str | None = None,
+) -> dict[str, Any] | None:
+    if not isinstance(usage_obj, dict):
+        return None
+    prompt_tokens = int(usage_obj.get("total_input_tokens") or usage_obj.get("prompt_tokens") or 0)
+    completion_tokens = int(usage_obj.get("total_output_tokens") or usage_obj.get("completion_tokens") or 0)
+    total_tokens = int(usage_obj.get("total_tokens") or 0)
+    if total_tokens == 0 and (prompt_tokens > 0 or completion_tokens > 0):
+        total_tokens = prompt_tokens + completion_tokens
+    if total_tokens <= 0 and prompt_tokens <= 0 and completion_tokens <= 0:
+        return None
+    return {
+        "provider": "google-ai-studio",
+        "model": (model or DECISION_MODEL or "gemini-decision-2").strip(),
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "prompt_cache_hit_tokens": 0,
+        "cost_usd": 0.0,
+    }
+
+
+def record_model_usage(
+    *,
+    provider: str,
+    model: str,
+    call_type: str,
+    utterance_id: str | None = None,
+    polish_mode: str | None = None,
+    device: str | None = None,
+    status: str = "ok",
+    token_status: str = "exact",
+    billing_possible: bool = True,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    total_tokens: int = 0,
+    prompt_cache_hit_tokens: int = 0,
+    cost_usd: float = 0.0,
+    latency_ms: float = 0.0,
+    note: str | None = None,
+    ts: str | None = None,
+    event_id: str | None = None,
+) -> dict[str, Any]:
+    now_local = dt.datetime.now().astimezone()
+    ts_str = ts or now_local.isoformat(timespec="seconds")
+    date_str = ts_str[:10] if len(ts_str) >= 10 else now_local.strftime("%Y-%m-%d")
+    event = {
+        "id": event_id or f"mu_{now_local.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}",
+        "ts": ts_str,
+        "date": date_str,
+        "device": device or DEVICE_NAME,
+        "provider": str(provider or "direct-api").strip(),
+        "model": str(model or "unknown").strip(),
+        "call_type": str(call_type or "model_call").strip(),
+        "utterance_id": utterance_id,
+        "polish_mode": polish_mode,
+        "status": str(status or "ok").strip()[:64],
+        "token_status": str(token_status or "exact").strip()[:48],
+        "billing_possible": 1 if billing_possible else 0,
+        "prompt_tokens": max(0, int(prompt_tokens or 0)),
+        "completion_tokens": max(0, int(completion_tokens or 0)),
+        "total_tokens": max(0, int(total_tokens or 0)),
+        "prompt_cache_hit_tokens": max(0, int(prompt_cache_hit_tokens or 0)),
+        "cost_usd": round(max(0.0, float(cost_usd or 0.0)), 8),
+        "latency_ms": round(float(latency_ms or 0.0), 1),
+        "note": (str(note)[:120] if note else None),
+    }
+    try:
+        with _USAGE_WRITE_LOCK:
+            MODEL_USAGE_JSONL_PATH.parent.mkdir(parents=True, exist_ok=True)
+            with open(MODEL_USAGE_JSONL_PATH, "a", encoding="utf-8") as f:
+                f.write(json.dumps(event, ensure_ascii=False) + "\n")
+            with _db_conn() as conn:
+                tm_reporter.ensure_model_usage_schema(conn)
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO model_usage_events (
+                        id, ts, date, device, provider, model, call_type, utterance_id,
+                        polish_mode, status, token_status, billing_possible,
+                        prompt_tokens, completion_tokens, total_tokens,
+                        prompt_cache_hit_tokens, cost_usd, latency_ms, note
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        event["id"],
+                        event["ts"],
+                        event["date"],
+                        event["device"],
+                        event["provider"],
+                        event["model"],
+                        event["call_type"],
+                        event["utterance_id"],
+                        event["polish_mode"],
+                        event["status"],
+                        event["token_status"],
+                        event["billing_possible"],
+                        event["prompt_tokens"],
+                        event["completion_tokens"],
+                        event["total_tokens"],
+                        event["prompt_cache_hit_tokens"],
+                        event["cost_usd"],
+                        event["latency_ms"],
+                        event["note"],
+                    ),
+                )
+    except Exception as exc:
+        print(f"[model-usage] persist warn: {str(exc)[:120]}", flush=True)
+    else:
+        if "tm_usage_reporter" in globals() and tm_usage_reporter is not None:
+            tm_usage_reporter.notify()
+    return event
+
+
+def _record_deepseek_extra_attempt(
+    attempt: dict[str, Any],
+    *,
+    utterance_id: str | None = None,
+    polish_mode: str | None = None,
+    device: str | None = None,
+) -> None:
+    if not attempt.get("request_sent"):
+        return
+    role = str(attempt.get("role") or "primary")
+    err = str(attempt.get("err") or "")
+    model = str(attempt.get("model") or POLISH_MODEL)
+    ms = float(attempt.get("ms") or 0.0)
+    usage_info = attempt.get("usage")
+    if isinstance(usage_info, dict) and int(usage_info.get("total_tokens") or 0) > 0:
+        record_deepseek_usage(
+            usage_info,
+            call_type="polish_hedge_extra",
+            utterance_id=utterance_id,
+            polish_mode=polish_mode,
+            device=device,
+            latency_ms=ms,
+        )
+        return
+    status_code = attempt.get("status_code")
+    billing_possible = not (isinstance(status_code, int) and status_code in (400, 401, 402, 403, 404, 422, 429))
+    is_hedge_or_cancel = (role == "hedge") or (err == "cancelled_by_hedge")
+    call_type = "polish_hedge_extra" if is_hedge_or_cancel else "polish_timeout"
+    record_model_usage(
+        provider="deepseek-official",
+        model=model,
+        call_type=call_type,
+        utterance_id=utterance_id,
+        polish_mode=polish_mode,
+        device=device,
+        status=err or "unreported",
+        token_status="unreported_possible_billing" if billing_possible else "unreported_unbilled",
+        billing_possible=billing_possible,
+        latency_ms=ms,
+        note=f"{role}:{err or 'no_usage'}"[:120],
+    )
+
+
+def _record_router_usage(
+    router: dict[str, Any] | None,
+    *,
+    utterance_id: str | None = None,
+    device: str | None = None,
+) -> None:
+    if not isinstance(router, dict):
+        return
+    if router.get("fast_path") is not None:
+        return
+    if not router.get("request_sent") and router.get("engine") != DECISION_MODEL and router.get("error") != "timeout":
+        return
+    model = str(router.get("engine") or DECISION_MODEL)
+    ms = float(router.get("ms") or 0.0)
+    err = str(router.get("error") or "")
+    parsed = parse_gemini_decision_usage(router.get("usage"), model=model)
+    if parsed is not None:
+        record_model_usage(
+            provider=parsed["provider"],
+            model=parsed["model"],
+            call_type="polish_router",
+            utterance_id=utterance_id,
+            polish_mode=str(router.get("final") or "") or None,
+            device=device,
+            status="ok" if not err else err,
+            token_status="exact",
+            billing_possible=True,
+            prompt_tokens=parsed["prompt_tokens"],
+            completion_tokens=parsed["completion_tokens"],
+            total_tokens=parsed["total_tokens"],
+            cost_usd=parsed["cost_usd"],
+            latency_ms=ms,
+        )
+    else:
+        billing_possible = not err.startswith(("HTTP 400", "HTTP 401", "HTTP 403", "HTTP 429"))
+        record_model_usage(
+            provider="google-ai-studio",
+            model=model,
+            call_type="polish_router",
+            utterance_id=utterance_id,
+            polish_mode=str(router.get("final") or "") or None,
+            device=device,
+            status=err or "no_usage",
+            token_status="unreported_possible_billing" if billing_possible else "unreported_unbilled",
+            billing_possible=billing_possible,
+            latency_ms=ms,
+            note=f"router:{err or 'no_usage'}"[:120],
+        )
+
+
+def _record_gatekeeper_usage(
+    gate_res: dict[str, Any] | None,
+    *,
+    utterance_id: str | None = None,
+    device: str | None = None,
+) -> None:
+    if not isinstance(gate_res, dict):
+        return
+    stage = str(gate_res.get("stage") or "")
+    ms = float(gate_res.get("latency_ms") or 0.0)
+    if stage == "decision_api":
+        model = str(gate_res.get("engine") or DECISION_MODEL)
+        parsed = parse_gemini_decision_usage(gate_res.get("usage"), model=model)
+        if parsed is not None:
+            record_model_usage(
+                provider=parsed["provider"],
+                model=parsed["model"],
+                call_type="murmur_gatekeeper",
+                utterance_id=utterance_id,
+                device=device,
+                status="ok",
+                token_status="exact",
+                billing_possible=True,
+                prompt_tokens=parsed["prompt_tokens"],
+                completion_tokens=parsed["completion_tokens"],
+                total_tokens=parsed["total_tokens"],
+                cost_usd=parsed["cost_usd"],
+                latency_ms=ms,
+            )
+        else:
+            record_model_usage(
+                provider="google-ai-studio",
+                model=model,
+                call_type="murmur_gatekeeper",
+                utterance_id=utterance_id,
+                device=device,
+                status="no_usage",
+                token_status="unreported_possible_billing",
+                billing_possible=True,
+                latency_ms=ms,
+                note="gatekeeper:no_usage",
+            )
+    elif stage == "deepseek_fallback":
+        ds_usage = parse_deepseek_usage(gate_res.get("usage"), model=POLISH_MODEL)
+        if ds_usage is not None:
+            record_deepseek_usage(
+                ds_usage,
+                call_type="murmur_gatekeeper",
+                utterance_id=utterance_id,
+                device=device,
+                latency_ms=ms,
+            )
+        else:
+            record_model_usage(
+                provider="deepseek-official",
+                model=POLISH_MODEL,
+                call_type="murmur_gatekeeper",
+                utterance_id=utterance_id,
+                device=device,
+                status="no_usage",
+                token_status="unreported_possible_billing",
+                billing_possible=True,
+                latency_ms=ms,
+                note="gatekeeper_ds:no_usage",
+            )
 
 
 class DeepSeekBalanceCache:
@@ -1063,6 +1343,7 @@ def _init_db_conn(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_ds_usage_type ON deepseek_usage_events(call_type);
         """
     )
+    tm_reporter.ensure_model_usage_schema(conn)
     existing_cols = {
         row[1] for row in conn.execute("PRAGMA table_info(personal_utterances)").fetchall()
     }
@@ -1095,6 +1376,21 @@ ask_store = agent_ask.AskStore(DB_PATH)
 gatekeeper_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="murmur-gatekeeper")
 import peer_sync  # noqa: E402  (source_device + sync with a second server)
 peer_sync.ensure_utterance_schema(DB_PATH)
+
+
+def _tm_local_devices() -> tuple[str, ...]:
+    raw = os.environ.get("TOKEN_MONITOR_LOCAL_DEVICES", "").strip()
+    if raw:
+        return tuple(d.strip() for d in raw.split(",") if d.strip())
+    if DEVICE_NAME == "macbook-pro":
+        return ("macbook-pro", "mac")
+    return (DEVICE_NAME,)
+
+
+tm_usage_reporter = tm_reporter.TokenMonitorReporter(
+    DB_PATH,
+    include_devices=_tm_local_devices(),
+)
 
 
 murmur_export_manager = MurmurExportManager(
@@ -2302,6 +2598,7 @@ def _stream_deepseek_once(
     first_token_event: threading.Event | None = None,
     cancel_event: threading.Event | None = None,
     extra_cancel_event: threading.Event | None = None,
+    attempt_meta: dict[str, Any] | None = None,
 ) -> tuple[str | None, dict[str, Any] | None, float, str | None]:
     """Execute one streaming DeepSeek chat completion call and return (content, usage, ms, err)."""
     t0 = time.perf_counter()
@@ -2348,6 +2645,9 @@ def _stream_deepseek_once(
     try:
         connect_t = min(2.0, max(0.25, rem_ttfb))
         read_t = max(0.25, rem_ttfb)
+        if attempt_meta is not None:
+            attempt_meta["request_sent"] = True
+            attempt_meta["model"] = str(payload.get("model") or POLISH_MODEL)
         resp = sess.post(
             POLISH_API_URL,
             json=payload,
@@ -2355,6 +2655,8 @@ def _stream_deepseek_once(
             timeout=(connect_t, read_t),
             stream=True,
         )
+        if attempt_meta is not None:
+            attempt_meta["status_code"] = resp.status_code
         with resp_lock:
             active_resp[0] = resp
         if _is_cancelled(cancel_event, extra_cancel_event):
@@ -2393,6 +2695,8 @@ def _stream_deepseek_once(
                 continue
             if obj.get("model"):
                 model_used = str(obj["model"])
+                if attempt_meta is not None:
+                    attempt_meta["model"] = model_used
             if obj.get("usage"):
                 usage_raw = obj["usage"]
             choices = obj.get("choices")
@@ -2446,6 +2750,7 @@ def _call_deepseek_with_hedge(
     *,
     first_token_timeout_s: float | None = None,
     cancel_event: threading.Event | None = None,
+    on_extra_attempt: Any = None,
 ) -> tuple[str | None, dict[str, Any] | None, float, str | None, bool]:
     """Stream from DeepSeek with optional TTFB hedging under one shared wall-clock deadline."""
     t_overall = time.perf_counter()
@@ -2456,7 +2761,24 @@ def _call_deepseek_with_hedge(
     ttfb_s = first_token_timeout_s if first_token_timeout_s is not None else timeout_s
     ttfb_deadline = min(total_deadline, t_overall + max(0.25, ttfb_s))
 
+    def _emit_extra(role: str, meta: dict[str, Any], usage: dict[str, Any] | None, ms: float, err: str | None) -> None:
+        if on_extra_attempt is None or not meta.get("request_sent"):
+            return
+        try:
+            on_extra_attempt({
+                "role": role,
+                "request_sent": True,
+                "model": meta.get("model") or payload.get("model") or POLISH_MODEL,
+                "status_code": meta.get("status_code"),
+                "usage": usage,
+                "ms": ms,
+                "err": err,
+            })
+        except Exception:
+            pass
+
     if hedge_after_s <= 0:
+        meta: dict[str, Any] = {}
         content, usage, ms, err = _stream_deepseek_once(
             payload,
             api_key,
@@ -2465,7 +2787,10 @@ def _call_deepseek_with_hedge(
             ttfb_deadline=ttfb_deadline,
             total_deadline=total_deadline,
             cancel_event=cancel_event,
+            attempt_meta=meta,
         )
+        if err is not None:
+            _emit_extra("primary", meta, usage, ms, err)
         return content, usage, ms, err, False
 
     first_tok = threading.Event()
@@ -2475,9 +2800,12 @@ def _call_deepseek_with_hedge(
     cancel_hedge = threading.Event()
     winner_lock = threading.Lock()
     winner: dict[str, Any] = {}
+    settled = False
+    timeout_reason_shared: str | None = None
     any_done = threading.Event()
 
     def _run_primary() -> None:
+        meta: dict[str, Any] = {}
         c, u, ms, err = _stream_deepseek_once(
             payload,
             api_key,
@@ -2489,15 +2817,21 @@ def _call_deepseek_with_hedge(
             first_token_event=first_tok,
             cancel_event=cancel_primary,
             extra_cancel_event=cancel_event,
+            attempt_meta=meta,
         )
         primary_done.set()
+        won = False
         with winner_lock:
-            if not winner and err is None and c is not None:
+            if not settled and not winner and err is None and c is not None:
                 winner.update({"content": c, "usage": u, "ms": ms, "err": None, "hedged": False})
+                won = True
                 cancel_hedge.set()
                 any_done.set()
             elif not winner and err != "cancelled_by_hedge":
                 winner["_primary_err"] = (ms, err)
+        if not won:
+            eff_err = timeout_reason_shared if (err == "cancelled_by_hedge" and timeout_reason_shared) else err
+            _emit_extra("primary", meta, u, ms, eff_err)
 
     fut_primary = _PRIMARY_EXECUTOR.submit(_run_primary)
 
@@ -2505,6 +2839,8 @@ def _call_deepseek_with_hedge(
     hedge_deadline = min(t_overall + hedge_after_s, ttfb_deadline)
     while not primary_done.is_set() and not first_tok.is_set():
         if cancel_event is not None and cancel_event.is_set():
+            with winner_lock:
+                settled = True
             cancel_primary.set()
             return None, None, round((time.perf_counter() - t_overall) * 1000, 1), "cancelled_by_hedge", False
         rem = hedge_deadline - time.perf_counter()
@@ -2512,38 +2848,53 @@ def _call_deepseek_with_hedge(
             break
         first_tok.wait(timeout=min(0.05, rem))
 
-    if primary_done.is_set() and "content" in winner:
-        return winner["content"], winner["usage"], winner["ms"], None, False
+    with winner_lock:
+        if primary_done.is_set() and "content" in winner:
+            settled = True
+            return winner["content"], winner["usage"], winner["ms"], None, False
 
     if first_tok.is_set():
         any_first_tok.set()
         # Primary already streaming tokens — let it finish within the shared total deadline.
         while not primary_done.is_set():
             if cancel_event is not None and cancel_event.is_set():
+                with winner_lock:
+                    settled = True
                 cancel_primary.set()
                 return None, None, round((time.perf_counter() - t_overall) * 1000, 1), "cancelled_by_hedge", False
             now = time.perf_counter()
             if now >= total_deadline:
+                with winner_lock:
+                    settled = True
+                    timeout_reason_shared = "total_timeout"
                 cancel_primary.set()
                 return None, None, round((now - t_overall) * 1000, 1), "total_timeout", False
             primary_done.wait(timeout=min(0.05, max(0.01, total_deadline - now)))
-        if "content" in winner:
-            return winner["content"], winner["usage"], winner["ms"], None, False
-        ms_err, err_msg = winner.get("_primary_err", (round((time.perf_counter() - t_overall) * 1000, 1), "primary_failed"))
+        with winner_lock:
+            settled = True
+            if "content" in winner:
+                return winner["content"], winner["usage"], winner["ms"], None, False
+            ms_err, err_msg = winner.get("_primary_err", (round((time.perf_counter() - t_overall) * 1000, 1), "primary_failed"))
         return None, None, ms_err, err_msg, False
 
     if cancel_event is not None and cancel_event.is_set():
+        with winner_lock:
+            settled = True
         cancel_primary.set()
         return None, None, round((time.perf_counter() - t_overall) * 1000, 1), "cancelled_by_hedge", False
 
     now = time.perf_counter()
     if now >= ttfb_deadline:
+        with winner_lock:
+            settled = True
+            timeout_reason_shared = "first_token_timeout"
         cancel_primary.set()
         return None, None, round((now - t_overall) * 1000, 1), "first_token_timeout", False
 
     # Primary stalled past hedge_after_s with zero tokens (or failed fast) — fire one hedged retry on a fresh socket
     # sharing the same wall-clock first-token and total deadlines.
     def _run_hedge() -> None:
+        meta: dict[str, Any] = {}
         c, u, ms, err = _stream_deepseek_once(
             payload,
             api_key,
@@ -2555,9 +2906,11 @@ def _call_deepseek_with_hedge(
             first_token_event=any_first_tok,
             cancel_event=cancel_hedge,
             extra_cancel_event=cancel_event,
+            attempt_meta=meta,
         )
+        won = False
         with winner_lock:
-            if not winner and err is None and c is not None:
+            if not settled and not winner and err is None and c is not None:
                 winner.update({
                     "content": c,
                     "usage": u,
@@ -2565,16 +2918,22 @@ def _call_deepseek_with_hedge(
                     "err": None,
                     "hedged": True,
                 })
+                won = True
                 cancel_primary.set()
                 any_done.set()
             elif not winner and err != "cancelled_by_hedge":
                 winner["_hedge_err"] = (round((time.perf_counter() - t_overall) * 1000, 1), err)
+        if not won:
+            eff_err = timeout_reason_shared if (err == "cancelled_by_hedge" and timeout_reason_shared) else err
+            _emit_extra("hedge", meta, u, ms, eff_err)
 
     fut_hedge = _HEDGE_EXECUTOR.submit(_run_hedge)
 
     # Wait until either succeeds, both fail, or the shared deadline expires.
     while not any_done.is_set():
         if cancel_event is not None and cancel_event.is_set():
+            with winner_lock:
+                settled = True
             cancel_primary.set()
             cancel_hedge.set()
             return None, None, round((time.perf_counter() - t_overall) * 1000, 1), "cancelled_by_hedge", True
@@ -2583,20 +2942,24 @@ def _call_deepseek_with_hedge(
         now = time.perf_counter()
         active_deadline = total_deadline if any_first_tok.is_set() else ttfb_deadline
         if now >= active_deadline:
+            err_name = "total_timeout" if any_first_tok.is_set() else "first_token_timeout"
+            with winner_lock:
+                settled = True
+                timeout_reason_shared = err_name
             cancel_primary.set()
             cancel_hedge.set()
-            err_name = "total_timeout" if any_first_tok.is_set() else "first_token_timeout"
             return None, None, round((now - t_overall) * 1000, 1), err_name, True
         if fut_primary.done() and fut_hedge.done():
             break
         any_done.wait(timeout=min(0.02, max(0.005, active_deadline - now)))
 
-    if "content" in winner:
-        return winner["content"], winner["usage"], winner["ms"], None, bool(winner.get("hedged"))
-
-    ms_err, err_msg = winner.get("_hedge_err") or winner.get("_primary_err") or (
-        round((time.perf_counter() - t_overall) * 1000, 1), "polish_failed"
-    )
+    with winner_lock:
+        settled = True
+        if "content" in winner:
+            return winner["content"], winner["usage"], winner["ms"], None, bool(winner.get("hedged"))
+        ms_err, err_msg = winner.get("_hedge_err") or winner.get("_primary_err") or (
+            round((time.perf_counter() - t_overall) * 1000, 1), "polish_failed"
+        )
     return None, None, ms_err, err_msg, True
 
 
@@ -2791,8 +3154,20 @@ def polish_with_deepseek_adaptive(
         "stream_options": {"include_usage": True},
     }
 
+    def _on_extra_attempt(attempt: dict[str, Any]) -> None:
+        if not auto_record_usage:
+            return
+        _PERSIST_EXECUTOR.submit(
+            _record_deepseek_extra_attempt,
+            attempt,
+            utterance_id=utterance_id,
+            polish_mode=mode,
+            device=device,
+        )
+
     if early is not None:
         hedged = False
+        early_meta: dict[str, Any] = {}
         content_raw, usage_info, ms, err = _stream_deepseek_once(
             payload,
             api_key,
@@ -2801,7 +3176,18 @@ def polish_with_deepseek_adaptive(
             first_token_event=early.first_token,
             cancel_event=early.cancelled,
             extra_cancel_event=cancel_event,
+            attempt_meta=early_meta,
         )
+        if err is not None and early_meta.get("request_sent") and auto_record_usage:
+            _on_extra_attempt({
+                "role": "early",
+                "request_sent": True,
+                "model": early_meta.get("model") or payload.get("model") or POLISH_MODEL,
+                "status_code": early_meta.get("status_code"),
+                "usage": usage_info,
+                "ms": ms,
+                "err": err,
+            })
     else:
         content_raw, usage_info, ms, err, hedged = _call_deepseek_with_hedge(
             payload,
@@ -2810,6 +3196,7 @@ def polish_with_deepseek_adaptive(
             hedge_after_s,
             first_token_timeout_s=first_token_timeout_s,
             cancel_event=cancel_event,
+            on_extra_attempt=_on_extra_attempt if auto_record_usage else None,
         )
     if hedged:
         signals = {**signals, "hedged": True}
@@ -2821,16 +3208,38 @@ def polish_with_deepseek_adaptive(
                 print(f"[polish] outline without a draft, asking again without one utt={utterance_id}", flush=True)
                 user_parts[-1] = _restructure_reminder(False)
                 payload["messages"][1]["content"] = "\n".join(user_parts)
+                redo_meta: dict[str, Any] = {}
                 redo_raw, redo_usage, redo_ms, redo_err = _stream_deepseek_once(
                     payload,
                     api_key,
                     timeout_s,
                     first_token_timeout_s=first_token_timeout_s,
                     cancel_event=cancel_event,
+                    attempt_meta=redo_meta,
                 )
                 ms = round(ms + redo_ms, 1)
                 if redo_err is None and redo_raw:
+                    if usage_info is not None and redo_usage is not None and auto_record_usage and early is None:
+                        _PERSIST_EXECUTOR.submit(
+                            record_deepseek_usage,
+                            usage_info,
+                            call_type="polish_outline_redo",
+                            utterance_id=utterance_id,
+                            polish_mode=mode,
+                            device=device,
+                            latency_ms=round(ms - redo_ms, 1),
+                        )
                     draft, usage_info = polish_router.strip_outline(redo_raw), redo_usage or usage_info
+                elif redo_err is not None and redo_meta.get("request_sent") and auto_record_usage:
+                    _on_extra_attempt({
+                        "role": "outline_redo",
+                        "request_sent": True,
+                        "model": redo_meta.get("model") or payload.get("model") or POLISH_MODEL,
+                        "status_code": redo_meta.get("status_code"),
+                        "usage": redo_usage,
+                        "ms": redo_ms,
+                        "err": redo_err,
+                    })
             content_raw = draft
         content = _strip_transcript_wrapper(content_raw)
         content = normalize_spoken_model_versions(content)
@@ -3047,6 +3456,13 @@ def polish_routed(
         speculative=(early is not None),
     )
     router["total_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    if kwargs.get("auto_record_usage", True):
+        _PERSIST_EXECUTOR.submit(
+            _record_router_usage,
+            dict(router),
+            utterance_id=utterance_id,
+            device=kwargs.get("device"),
+        )
     polished, ms, err, mode_used, sig = out
     sig = {**(sig or {}), "router": router, "heuristic_signals": h_sig}
     hints = ((sig.get("adaptive") or {}).get("hints")) or []
@@ -3298,7 +3714,16 @@ class LiveDictation:
 
     @staticmethod
     def _count_unused(usage: dict[str, Any]) -> None:
-        early_limiter.add_unused_cost(float(usage["usage"].get("cost_cny") or 0.0))
+        usage_info = usage.get("usage")
+        if isinstance(usage_info, dict):
+            early_limiter.add_unused_cost(float(usage_info.get("cost_cny") or 0.0))
+            _PERSIST_EXECUTOR.submit(
+                record_deepseek_usage,
+                usage_info,
+                call_type="polish_early_discarded",
+                polish_mode=usage.get("polish_mode"),
+                latency_ms=float(usage.get("latency_ms") or 0.0),
+            )
 
     def _start_early(self, text: str) -> None:
         context = self.context
@@ -3607,6 +4032,7 @@ _install_quiet_access_log_filter()
 @app.on_event("startup")
 def _on_startup_install_log_filter() -> None:
     _install_quiet_access_log_filter()
+    tm_usage_reporter.start()
 
 
 @app.get("/health")
@@ -4493,6 +4919,9 @@ async def capture_intent(
                 explicit_tag=resolved_tag,
                 audio_ms=record["audio_ms"],
             )
+            _PERSIST_EXECUTOR.submit(
+                _record_gatekeeper_usage, gate_res, utterance_id=record.get("id"), device=record.get("device")
+            )
             murmur = _create_synced_murmur(
                 record,
                 murmur_mode=True,
@@ -4526,6 +4955,9 @@ async def capture_intent(
                         focused_app_bundle_id=app_bundle_hint,
                         explicit_tag=resolved_tag,
                         audio_ms=rec["audio_ms"],
+                    )
+                    _PERSIST_EXECUTOR.submit(
+                        _record_gatekeeper_usage, gate, utterance_id=rec.get("id"), device=rec.get("device")
                     )
                     if gate.get("decision") == "SAVE_MURMUR":
                         try:
@@ -4977,6 +5409,7 @@ async def murmur_gate_check_api(request: Request) -> JSONResponse:
             log_audit=log_audit,
         )
     )
+    _PERSIST_EXECUTOR.submit(_record_gatekeeper_usage, gate)
     return JSONResponse({"ok": True, **gate})
 
 
