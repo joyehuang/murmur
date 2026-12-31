@@ -3682,6 +3682,7 @@ class LiveDictation:
             on_text=lambda text: send_text(apply_local_phonetic_fixes(text)),
             on_quiet=self._start_early,
             on_resume=self.drop_early,
+            interim_sec=live_asr.resolve_interim_sec(cloud=asr["backend"] == "cloud"),
         )
 
     def close(self) -> None:

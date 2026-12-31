@@ -1,7 +1,10 @@
-"""Live dictation: speech recognition at pauses while the user is still talking.
+"""Live dictation: speech recognition at pauses and mid-speech previews while the user is still talking.
 
 The app streams 16 kHz mono PCM over a WebSocket. At every pause the audio since the last committed piece (the
 "tail") is recognised, so the recorder panel can show it and only the rest is left to do when recording stops.
+During continuous speech without a pause, a preview-only recognition also runs every `LIVE_INTERIM_SEC` seconds
+(default 3 s on local ASR, off on cloud ASR); interim results only update the display and never commit, trigger
+early clean-up, or affect tail reuse.
 A tail is committed, and never recognised again, once it is long enough and speech resumed after a real pause.
 
 The final request still uploads the whole WAV. `finalize` uses the pieces only if that WAV starts with exactly the
@@ -13,6 +16,7 @@ No I/O and no model in here: recognition and clean-up are passed in, so recordin
 from __future__ import annotations
 
 import bisect
+import math
 import os
 import re
 import threading
@@ -30,12 +34,35 @@ FRAME = 320  # 20 ms
 STEP = 640  # look for pauses every 40 ms
 
 PAUSE_SEC = float(os.environ.get("LIVE_PAUSE_SEC", "0.3"))
+INTERIM_DEFAULT_SEC = 3.0
 COMMIT_MIN_SEC = float(os.environ.get("LIVE_COMMIT_MIN_SEC", "12"))
 COMMIT_PAUSE_SEC = float(os.environ.get("LIVE_COMMIT_PAUSE_SEC", "0.5"))
 COMMIT_FORCE_SEC = float(os.environ.get("LIVE_COMMIT_FORCE_SEC", "24"))
 SENTENCE_PAUSE_SEC = float(os.environ.get("LIVE_SENTENCE_PAUSE_SEC", "1.0"))
 NEW_SPEECH_FRAMES = 5  # 100 ms
 MAX_SESSION_SEC = 1800
+
+
+def resolve_interim_sec(*, cloud: bool | None = None) -> float:
+    """Seconds of continuous speech before a preview-only recognition; 0 disables it.
+
+    `LIVE_INTERIM_SEC` overrides the default (`0`/`off`/`false`/`no` disables). Without it, local ASR
+    defaults to 3 s and cloud ASR defaults to off to avoid extra billable requests.
+    """
+    raw = os.environ.get("LIVE_INTERIM_SEC")
+    if raw is not None and raw.strip() != "":
+        val = raw.strip().lower()
+        if val in ("0", "false", "off", "no"):
+            return 0.0
+        try:
+            parsed = float(val)
+        except ValueError:
+            parsed = float("nan")
+        if math.isfinite(parsed):
+            return max(0.0, parsed)
+    if cloud is None:
+        cloud = os.environ.get("ASR_BACKEND", "").strip().lower() == "cloud"
+    return 0.0 if cloud else INTERIM_DEFAULT_SEC
 
 
 class PauseDetector:
@@ -139,6 +166,7 @@ def join_pieces(pieces: list[Piece]) -> str:
 class _Job:
     start: int
     end: int
+    interim: bool = False
     future: Future = field(default_factory=Future)
 
 
@@ -157,11 +185,13 @@ class LiveSession:
         on_text: Callable[[str], None] = lambda text: None,
         on_quiet: Callable[[str], None] = lambda text: None,
         on_resume: Callable[[], None] = lambda: None,
+        interim_sec: float | None = None,
     ) -> None:
         self._submit = submit_asr
         self._on_text = on_text
         self._on_quiet = on_quiet
         self._on_resume = on_resume
+        self._interim_sec = resolve_interim_sec() if interim_sec is None else max(0.0, float(interim_sec))
         self._lock = threading.RLock()
         self._pcm = bytearray()
         self._detector = PauseDetector()
@@ -174,6 +204,7 @@ class LiveSession:
         self._in_pause = False
         self._quiet_at: int | None = None
         self._failed_end: int | None = None
+        self._interim_anchor = 0
         self._closed = False
         self.background_ms = 0.0
 
@@ -227,13 +258,17 @@ class LiveSession:
 
     def _advance(self, samples: np.ndarray) -> bool:
         detector = self._detector
+        was_started = detector.speech_started
         detector.feed(samples)
+        if not was_started and detector.speech_started:
+            self._interim_anchor = detector.position
         resumed = False
         if self._in_pause and self._pause_end is not None and detector.spoke_since(self._pause_end):
             self._in_pause = False
             resumed = True
             self._pauses[self._pause_end] = (detector.last_speech_end - self._pause_start) / RATE
             self._commit()
+            self._interim_anchor = detector.position
         if not self._in_pause and detector.speech_started and detector.silence >= PAUSE_SEC:
             self._in_pause = True
             self._pause_start = detector.last_speech_end
@@ -241,14 +276,31 @@ class LiveSession:
         return resumed
 
     def _start_job(self) -> None:
-        """Recognise the tail up to the current pause. One job at a time; a newer pause waits for it."""
-        if self._closed or self._job is not None or not self._in_pause or self._pause_end is None:
+        """Recognise the tail at a pause, or mid-speech after `_interim_sec` of continuous talk.
+
+        One job runs at a time; a newer pause waits for the in-flight job to finish.
+        """
+        if self._closed or self._job is not None:
             return
         start = self._pieces[-1].end if self._pieces else 0
-        end = self._pause_end
-        if end == self._failed_end or (self._tail is not None and self._tail.end == end):
+        if self._in_pause:
+            if self._pause_end is None:
+                return
+            end = self._pause_end
+            if end == self._failed_end or (self._tail is not None and self._tail.end == end):
+                return
+            self._launch_job(start, end, interim=False)
             return
-        job = _Job(start, end)
+        if self._interim_sec <= 0 or not self._detector.speech_started:
+            return
+        end = self._detector.position
+        if end <= start or (end - self._interim_anchor) / RATE < self._interim_sec:
+            return
+        self._interim_anchor = end
+        self._launch_job(start, end, interim=True)
+
+    def _launch_job(self, start: int, end: int, *, interim: bool) -> None:
+        job = _Job(start, end, interim=interim)
         self._job = job
         future = self._submit(bytes(self._pcm[start * BYTES : end * BYTES]), False)
         job.future = future
@@ -260,18 +312,30 @@ class LiveSession:
                 return  # `finalize` already took it
             self._job = None
             if done.cancelled() or done.exception() is not None:
-                self._failed_end = job.end  # try again at the next pause, not with every packet
+                if not job.interim:
+                    self._failed_end = job.end  # try again at the next pause, not with every packet
+                elif not self._closed:
+                    self._start_job()
                 return
             text, ms = done.result()
             self.background_ms += ms
-            self._tail = Piece(job.start, job.end, text, ms)
-            self._commit()
-            preview = self._text()
-            if self._closed:
-                return
-            self._start_job()
-            quiet = self._take_quiet()
-        self._on_text(preview)
+            piece = Piece(job.start, job.end, text, ms)
+            if job.interim:
+                if self._closed:
+                    return
+                preview: str | None = join_pieces(self._pieces + [piece]) if text.strip() else None
+                self._start_job()
+                quiet = None
+            else:
+                self._tail = piece
+                self._commit()
+                preview = self._text()
+                if self._closed:
+                    return
+                self._start_job()
+                quiet = self._take_quiet()
+        if preview is not None:
+            self._on_text(preview)
         if quiet:
             self._on_quiet(quiet)
 
@@ -301,23 +365,40 @@ class LiveSession:
 
     def finalize(self, wav_pcm: bytes) -> LiveResult | None:
         """Text for the whole recording, or None when the caller must recognise the whole file."""
+        cancel_job: _Job | None = None
+        invalid = False
         with self._lock:
             streamed = len(self._pcm)
             if self._closed or streamed == 0 or bytes(self._pcm) != wav_pcm[:streamed]:
                 self._closed = True
-                return None
-            self._closed = True
-            rest = np.frombuffer(wav_pcm[streamed : len(wav_pcm) // BYTES * BYTES], dtype=np.int16)
-            for offset in range(0, rest.size, STEP):
-                self._advance(rest[offset : offset + STEP])
-            job = self._job
+                cancel_job, self._job = self._job, None
+                invalid = True
+                job = None
+            else:
+                self._closed = True
+                rest = np.frombuffer(wav_pcm[streamed : len(wav_pcm) // BYTES * BYTES], dtype=np.int16)
+                for offset in range(0, rest.size, STEP):
+                    self._advance(rest[offset : offset + STEP])
+                job = self._job
+                if job is not None and job.interim:
+                    self._job = None
+        if invalid:
+            if cancel_job is not None:
+                cancel_job.future.cancel()
+            return None
         if job is not None and not job.future.cancel():
-            # Already running. It holds the model anyway, and usually covers everything that was said.
+            # Already running. Wait so final recognition never overlaps with it; pause jobs can also be reused.
             try:
-                job.future.result(timeout=30)
+                res = job.future.result(timeout=30)
             except Exception:
-                return None
-            self._job_done(job, job.future)
+                if not job.interim:
+                    return None
+            else:
+                if job.interim:
+                    with self._lock:
+                        self.background_ms += res[1]
+                else:
+                    self._job_done(job, job.future)
         with self._lock:
             audio_ms = len(wav_pcm) // BYTES * 1000 // RATE
             tail = self._tail

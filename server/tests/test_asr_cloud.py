@@ -130,3 +130,33 @@ def test_switching_retrying_and_failing(url, provider):
     failed = dictate(url)
     assert failed.status_code == 503 and "HTTP 402 nope" in failed.text and len(provider.seen) == 1
     assert dictate(url).json()["raw_verbatim"] == "你好"
+
+
+def test_live_cloud_disables_interim_preview_by_default(url, provider):
+    from websockets.sync.client import connect
+
+    assert requests.post(f"{url}/v1/settings/asr", json={"backend": "cloud"}, timeout=5).status_code == 200
+    ws_url = url.replace("http://", "ws://", 1) + "/v1/live"
+    t = np.arange(16000) / 16000.0
+    speech_1s = (np.sin(2 * np.pi * 440 * t) * 0.3 * 32767).astype(np.int16).tobytes()
+    quiet_half_s = np.zeros(8000, dtype=np.int16).tobytes()
+
+    # 5 s of continuous speech without a pause: cloud backend must not fire billable interim calls.
+    provider.seen.clear()
+    with connect(ws_url) as ws:
+        ws.send(json.dumps({"type": "start", "session": "cloud-no-interim", "language": "zh"}))
+        continuous = quiet_half_s + speech_1s * 5
+        for i in range(0, len(continuous), 3200):
+            ws.send(continuous[i : i + 3200])
+        time.sleep(0.3)
+    assert len(provider.seen) == 0
+
+    # A real pause still triggers live recognition once and sends preview text.
+    with connect(ws_url) as ws:
+        ws.send(json.dumps({"type": "start", "session": "cloud-pause-ok", "language": "zh"}))
+        paused = quiet_half_s + speech_1s + quiet_half_s
+        for i in range(0, len(paused), 3200):
+            ws.send(paused[i : i + 3200])
+        reply = json.loads(ws.recv(timeout=5))
+    assert reply == {"type": "text", "text": "你好"}
+    assert len(provider.seen) == 1
