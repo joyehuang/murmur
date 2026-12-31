@@ -206,6 +206,7 @@ enum AppSearchIndex {
             Entry(String(localized: "Let Agents Search Murmur (MCP)"), agents, .settings, "mcp install claude codex cursor pi", anchor: .agentMCP),
             Entry(String(localized: "Your Own Script Before Pasting"), agents, .settings, "hook post-transcribe script", anchor: .postTranscribeScript),
             Entry(String(localized: "Murmurs & Integrations"), String(localized: "Murmurs & Integrations"), .settings, "murmur murmurs 碎碎念 export markdown obsidian vault webhook post bearer token ssh cli agent handoff prompt copy claude codex openclaw pi", anchor: .murmursExport),
+            Entry(String(localized: "Automatic Full Backup"), backup, .settings, "backup full audio recordings vps ssh sync archive restore 备份 全量 录音", anchor: .fullBackup),
             Entry(String(localized: "Export Settings"), backup, .settings, "backup save export", anchor: .exportSettings),
             Entry(String(localized: "Import Settings"), backup, .settings, "backup restore import", anchor: .importSettings),
             Entry(String(localized: "Diagnostics"), String(localized: "Diagnostics"), .settings, "logs debug support report", anchor: .diagnostics),

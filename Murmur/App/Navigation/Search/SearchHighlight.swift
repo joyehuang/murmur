@@ -30,6 +30,7 @@ struct SearchAnchor: Hashable {
     static let launchAtLogin = SearchAnchor("launchAtLogin")
     static let resetOnboarding = SearchAnchor("resetOnboarding")
     static let murmursExport = SearchAnchor("murmursExport")
+    static let fullBackup = SearchAnchor("fullBackup")
     static let exportSettings = SearchAnchor("exportSettings")
     static let importSettings = SearchAnchor("importSettings")
     static let diagnostics = SearchAnchor("diagnostics")

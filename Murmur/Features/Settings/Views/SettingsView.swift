@@ -311,8 +311,10 @@ struct SettingsView: View {
 
             SettingsSection(
                 "Backup",
-                footer: "Export all settings, or choose specific categories when importing a backup."
+                footer: "Automatic full backup is one-way and append-only: deleting items locally never removes remote backups. API keys and tokens are never backed up."
             ) {
+                FullBackupSettingsSection()
+
                 LabeledContent("Export Settings") {
                     Button("Export") {
                         Task {

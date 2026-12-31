@@ -51,6 +51,7 @@ import owner_profile
 import spoken_domains
 import polish_router
 import tm_reporter
+import full_backup
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("PERSONAL_INPUT_DIR", str(Path.home() / "personal-input")))
@@ -1401,7 +1402,23 @@ murmur_export_manager = MurmurExportManager(
     settings_lock=_SETTINGS_LOCK,
 )
 handoff_client = murmur_export_manager.handoff_client
-murmur_store.set_on_created(murmur_export_manager.on_murmur_created)
+full_backup_manager = full_backup.FullBackupManager(
+    data_dir=DATA_DIR,
+    base_dir=BASE_DIR,
+    settings_path=SETTINGS_PATH,
+    db_path=DB_PATH,
+    adaptive_lexicon_path=ADAPTIVE_LEXICON_PATH,
+    device_name=DEVICE_NAME,
+    settings_lock=_SETTINGS_LOCK,
+)
+
+
+def _on_murmur_created(murmur: dict[str, Any]) -> None:
+    murmur_export_manager.on_murmur_created(murmur)
+    full_backup_manager.notify_change()
+
+
+murmur_store.set_on_created(_on_murmur_created)
 
 
 def _parse_bool(val: str | bool | None, default: bool = True) -> bool:
@@ -3985,6 +4002,7 @@ def persist_utterance(record: dict[str, Any]) -> None:
                 usage.get("pricing_tier"),
             ),
         )
+    full_backup_manager.notify_change()
 
 
 app = FastAPI(title="Cohere Transcribe 2.0 + Personal Input Session")
@@ -3992,6 +4010,7 @@ app = FastAPI(title="Cohere Transcribe 2.0 + Personal Input Session")
 _QUIET_ACCESS_PATHS = frozenset({
     "/health",
     "/v1/agent/ask",
+    "/v1/backup/status",
     "/v1/lexicon/vocabulary",
     "/v1/sync/utterances",
     "/v1/usage/summary",
@@ -4034,6 +4053,7 @@ _install_quiet_access_log_filter()
 def _on_startup_install_log_filter() -> None:
     _install_quiet_access_log_filter()
     tm_usage_reporter.start()
+    full_backup_manager.start()
 
 
 @app.get("/health")
@@ -4063,6 +4083,7 @@ def health() -> dict[str, Any]:
         "handoff_configured": handoff_client.configured,
         "jojo_handoff_configured": handoff_client.configured,
         "murmurs_export": murmur_export_manager.health_summary(),
+        "full_backup": full_backup_manager.health_summary(),
         "adaptive_lexicon": adaptive_lexicon.stats() if adaptive_lexicon is not None else {"enabled": False},
         "speculative_polish": {"enabled": SPECULATIVE_POLISH, **early_limiter.snapshot},
         "post_transcribe_hook": post_transcribe.is_enabled(),
@@ -4702,6 +4723,7 @@ async def capture_intent(
     if live is not None and (is_guest or need_timestamps):
         live.close()
         live = None
+    utt_id = f"utt_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}"
     suffix = Path(file.filename or "audio.wav").suffix or ".wav"
     with tempfile.TemporaryDirectory() as tmp:
         raw_path = os.path.join(tmp, f"in{suffix}")
@@ -4727,8 +4749,14 @@ async def capture_intent(
                     status_code=503,
                     detail={"error": "asr_failed", "message": str(exc)[:200]},
                 )
+        if store and not is_guest:
+            try:
+                await run_in_threadpool(
+                    full_backup_manager.archive_incoming_audio, raw_path, utt_id=utt_id, suffix=suffix
+                )
+            except Exception as exc:
+                print(f"[full-backup] audio archive warn: {str(exc)[:160]}", flush=True)
 
-    utt_id = f"utt_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}"
     polished_text = asr_out["text"]
     polish_ms = 0.0
     polish_err = None
@@ -5783,6 +5811,7 @@ peer_puller = peer_sync.PeerPuller(
     owner_lexicon_provider=_export_owner_lexicon_for_sync,
 )
 app.include_router(murmur_export.build_router(murmur_export_manager, murmur_store=murmur_store))
+app.include_router(full_backup.build_router(full_backup_manager))
 app.include_router(
     peer_sync.build_router(
         db_path=DB_PATH,

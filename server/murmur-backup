@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+if [[ -f .env ]]; then set -a; source .env; set +a; fi
+PY="${MURMUR_PYTHON:-.venv/bin/python}"
+if [[ ! -x "$PY" ]]; then
+  PY="$(command -v python3)"
+fi
+exec "$PY" "$(dirname "$0")/full_backup.py" "$@"

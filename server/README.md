@@ -73,6 +73,7 @@ Both files are git-ignored:
 | `agent_ask.py` | Questions from agents, answered by voice |
 | `post_transcribe.py` | Your script between cleanup and pasting |
 | `peer_sync.py` | Sync with a second server |
+| `full_backup.py`, `murmur-backup` | Append-only full backup and verified restore (SSH or local folder) |
 
 ## Murmurs export
 
@@ -161,3 +162,20 @@ A question looks like this, and `status` is `pending`, `answered`, `dismissed` o
 ## Second server
 
 An iPhone cannot reach `127.0.0.1`. If you run another copy on an always-on Mac behind an authenticating proxy, set `PEER_SYNC_URL` and `PEER_SYNC_TOKEN_FILE` here. This server then pulls the iPhone captures and pushes your lexicon. `PEER_SYNC_URL` can list several servers, separated by spaces: each one keeps its own position, and an offline one does not hold up the others.
+
+## Full backup (opt-in)
+
+Disabled by default. When enabled in **Settings → Backup** or via `./murmur-backup configure`, the server backs up raw recordings, consistent SQLite snapshots (`personal-input.sqlite`, `adaptive_lexicon.sqlite`, and the Mac app's SwiftData stores), personal dictionary/lexicon files, and sanitized settings (API keys, bearer tokens, and auth headers are stripped) to an SSH target or a local/external folder.
+
+- **One-way and append-only**: local deletions or cleanup never delete backed-up audio or past snapshots.
+- **Resumable and verified**: audio transfers in verified batches with `rsync --partial`, and every batch and snapshot is checked by file count, SHA-256, and SQLite `PRAGMA integrity_check`.
+- **Private permissions**: backup directories use `0700` and backup files use `0600`.
+
+```bash
+./murmur-backup inventory              # read-only inventory of local recordings, DBs and cleanup settings
+./murmur-backup test                   # test target connectivity, permissions and free space
+./murmur-backup run                    # run backfill / incremental backup now
+./murmur-backup verify                 # verify remote counts, SHA-256 hashes, SQLite integrity and 0700/0600 perms
+./murmur-backup restore --from ~/murmur-backups/<device> --to ~/murmur-restore
+./murmur-backup restore --ssh-host user@vps --remote-dir ~/murmur-backups --device-id <device> --to ~/murmur-restore
+```

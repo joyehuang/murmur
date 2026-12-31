@@ -117,11 +117,11 @@ class ImportExportService {
     }
 
     @MainActor
-    func exportSettings(
+    func buildBackupFile(
         enhancementService: AIEnhancementService, recordingShortcutManager: RecordingShortcutManager,
         menuBarManager: MenuBarManager, mediaController: MediaController, playbackController: PlaybackController,
         recorderUIManager: RecorderUIManager, modelContext: ModelContext
-    ) async {
+    ) async -> BackupFile {
         let modeManager = ModeManager.shared
         let emojiManager = EmojiManager.shared
         let launchAtLoginEnabled = await LaunchAtLoginManager.shared.currentEnabledStatus()
@@ -133,7 +133,7 @@ class ImportExportService {
                 return (config.id.uuidString, ShortcutBackup(shortcut))
             })
 
-        // Export custom models
+        // Export custom models (CustomModelBackup intentionally omits API keys).
         let customModels = CustomCloudModelManager.shared.customModels.map { CustomModelBackup(model: $0) }
 
         // Fetch vocabulary words from SwiftData
@@ -196,7 +196,7 @@ class ImportExportService {
             autoLearnAIReviewMode: AutoLearnSettings.aiReviewMode.rawValue
         )
 
-        let exportedSettings = BackupFile(
+        return BackupFile(
             version: currentSettingsVersion,
             customPrompts: enhancementService.customPrompts,
             modeConfigs: modeConfigs,
@@ -206,6 +206,51 @@ class ImportExportService {
             generalSettings: generalSettingsToExport,
             customEmojis: emojiManager.customEmojis,
             customCloudModels: customModels
+        )
+    }
+
+    @MainActor
+    func writeAppSettingsBackupSnapshot(
+        enhancementService: AIEnhancementService, recordingShortcutManager: RecordingShortcutManager,
+        menuBarManager: MenuBarManager, mediaController: MediaController, playbackController: PlaybackController,
+        recorderUIManager: RecorderUIManager, modelContext: ModelContext
+    ) async {
+        let backup = await buildBackupFile(
+            enhancementService: enhancementService,
+            recordingShortcutManager: recordingShortcutManager,
+            menuBarManager: menuBarManager,
+            mediaController: mediaController,
+            playbackController: playbackController,
+            recorderUIManager: recorderUIManager,
+            modelContext: modelContext
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let jsonData = try? encoder.encode(backup) else { return }
+        let dst = AppDirectories.data.appendingPathComponent("app-settings-backup.json")
+        do {
+            try FileManager.default.createDirectory(at: AppDirectories.data, withIntermediateDirectories: true)
+            try jsonData.write(to: dst, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dst.path)
+        } catch {
+            // Non-fatal: full backup will still back up server settings and databases.
+        }
+    }
+
+    @MainActor
+    func exportSettings(
+        enhancementService: AIEnhancementService, recordingShortcutManager: RecordingShortcutManager,
+        menuBarManager: MenuBarManager, mediaController: MediaController, playbackController: PlaybackController,
+        recorderUIManager: RecorderUIManager, modelContext: ModelContext
+    ) async {
+        let exportedSettings = await buildBackupFile(
+            enhancementService: enhancementService,
+            recordingShortcutManager: recordingShortcutManager,
+            menuBarManager: menuBarManager,
+            mediaController: mediaController,
+            playbackController: playbackController,
+            recorderUIManager: recorderUIManager,
+            modelContext: modelContext
         )
 
         let encoder = JSONEncoder()
