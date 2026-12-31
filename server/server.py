@@ -4656,6 +4656,15 @@ def _classify_polish_error(err: str | None) -> str | None:
     return None
 
 
+def _resolve_store_flag(form_val: str | bool | None, request: Request) -> bool:
+    """Fail-safe store flag: defaults to True, and returns False if form, query param, or X-Store header says false."""
+    for raw in (form_val, request.query_params.get("store"), request.headers.get("x-store")):
+        if raw is not None and str(raw).strip() != "":
+            if not _parse_bool(raw, default=True):
+                return False
+    return True
+
+
 @app.post("/v1/intent/capture")
 async def capture_intent(
     request: Request,
@@ -4682,19 +4691,22 @@ async def capture_intent(
     live_session: str | None = Form(None),
     selection: str | None = Form(None),
     clipboard: str | None = Form(None),
-    store: bool = Form(True),
+    store: str | bool | None = Form(None),
     need_timestamps: bool = True,
 ) -> JSONResponse:
     qp = request.query_params
     is_guest = getattr(request.state, "auth_role", None) == "guest"
+    resolved_store = False if is_guest else _resolve_store_flag(store, request)
     resolved_punctuation_style = resolve_punctuation_style(punctuation_style, request=request)
     resolved_context_before = context_before if context_before is not None else qp.get("context_before")
     resolved_selected_text = selected_text if selected_text is not None else qp.get("selected_text")
     resolved_context_after = context_after if context_after is not None else qp.get("context_after")
-    murmur_mode = _is_murmur_mode(mode=mode, capture_mode=capture_mode, request=request)
-    resolved_sync_murmur = murmur_mode or _parse_bool(
-        sync_murmur if sync_murmur is not None else qp.get("sync_murmur"),
-        default=False,
+    murmur_mode = False if (is_guest or not resolved_store) else _is_murmur_mode(mode=mode, capture_mode=capture_mode, request=request)
+    resolved_sync_murmur = False if (is_guest or not resolved_store) else (
+        murmur_mode or _parse_bool(
+            sync_murmur if sync_murmur is not None else qp.get("sync_murmur"),
+            default=False,
+        )
     )
     resolved_capture_mode = "murmur" if murmur_mode else capture_mode
     resolved_tag = tag or qp.get("tag")
@@ -4749,7 +4761,7 @@ async def capture_intent(
                     status_code=503,
                     detail={"error": "asr_failed", "message": str(exc)[:200]},
                 )
-        if store and not is_guest:
+        if resolved_store and not is_guest:
             try:
                 await run_in_threadpool(
                     full_backup_manager.archive_incoming_audio, raw_path, utt_id=utt_id, suffix=suffix
@@ -4796,7 +4808,7 @@ async def capture_intent(
 
         early.settle(record_usage)
         hints = (polish_signals.get("adaptive") or {}).get("hints") or []
-        if store and hints and adaptive_lexicon is not None:
+        if resolved_store and hints and adaptive_lexicon is not None:
             adaptive_lexicon.executor.submit(
                 _safe_record_adoption, asr_out["text"], polished_text, list(hints), utt_id, resolved_active_app
             )
@@ -4813,21 +4825,23 @@ async def capture_intent(
             selected_text=resolved_selected_text,
             context_after=resolved_context_after,
             call_type="polish",
-            utterance_id=utt_id,
+            utterance_id=utt_id if (resolved_store and not is_guest) else None,
             device=device,
+            auto_record_usage=(resolved_store and not is_guest),
             include_owner_lexicon=not is_guest,
             window_title=None if is_guest else window_title,
             screen_context=None if is_guest else screen_context,
             reference=reference,
             app_name=_normalize_polish_app_name(resolved_active_app) or None,
             bundle_id=resolved_focused_bundle or None,
-            learn_adoption=store,
+            learn_adoption=(resolved_store and not is_guest),
         )
 
     if not asr_out["text"]:
         return JSONResponse({
             "skipped": True,
             "reason": "empty_transcript",
+            "stored": False,
             "capture_mode": resolved_capture_mode,
             "audio_ms": asr_out["audio_ms"],
             "asr_ms": asr_out["asr_ms"],
@@ -4855,7 +4869,7 @@ async def capture_intent(
                 "selection": speech_context.get("selection") or resolved_selected_text or None,
                 "clipboard": speech_context.get("clipboard"),
                 "language": asr_out["lang_used"],
-                "store": store,
+                "store": resolved_store,
             },
         )
 
@@ -4898,8 +4912,10 @@ async def capture_intent(
         record["hook"] = hook_report
         if hook_report["changed"]:
             record["text_before_hook"] = text_before_hook
-    if not store:
-        return JSONResponse(record)  # for checks: no history, no murmur, nothing learned
+    if not resolved_store or is_guest:
+        record["stored"] = False
+        return JSONResponse(record)  # no audio, no history, no murmur, no cache, no backup, nothing learned
+    record["stored"] = True
     today_str = dt.datetime.now().strftime("%Y-%m-%d")
     record["jsonl_file"] = str(SESSIONS_DIR / f"{today_str}.jsonl")
     _record_recent_utterance_cache(record)
@@ -5065,9 +5081,11 @@ async def openai_compat_transcribe(
     live_session: str | None = Form(None),
     selection: str | None = Form(None),
     clipboard: str | None = Form(None),
-    store: bool = Form(True),
+    store: str | bool | None = Form(None),
 ):
     qp = request.query_params
+    is_guest = getattr(request.state, "auth_role", None) == "guest"
+    resolved_store = False if is_guest else _resolve_store_flag(store, request)
     ua = request.headers.get("user-agent", "")
     resolved_focused_app = (
         (focused_app_name or "").strip()
@@ -5128,7 +5146,7 @@ async def openai_compat_transcribe(
         live_session=live_session,
         selection=selection,
         clipboard=clipboard,
-        store=store,
+        store=resolved_store,
         need_timestamps=(fmt in ("verbose_json", "srt", "vtt")),
     )
     body = json.loads(res.body.decode("utf-8"))
@@ -5186,6 +5204,7 @@ async def openai_compat_transcribe(
                 "polish_cost_cny": body.get("polish_cost_cny"),
                 "polish_cost_usd": body.get("polish_cost_usd"),
                 "jsonl_file": body.get("jsonl_file"),
+                "stored": body.get("stored", False),
                 **murmur_extra,
             }
         )
@@ -5208,6 +5227,7 @@ async def openai_compat_transcribe(
             "polish_cost_cny": body.get("polish_cost_cny"),
             "polish_cost_usd": body.get("polish_cost_usd"),
             "jsonl_file": body.get("jsonl_file"),
+            "stored": body.get("stored", False),
             **({"live": body["live"]} if body.get("live") else {}),
             **murmur_extra,
         }

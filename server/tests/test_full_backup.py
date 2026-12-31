@@ -553,3 +553,140 @@ def test_cli_end_to_end_configure_run_verify_restore(tmp_path: Path):
         for c in conns:
             c.close()
 
+
+def _make_synthetic_wav_bytes(duration_s: float = 0.6, freq_hz: float = 440.0) -> bytes:
+    import io
+    import math
+    import struct
+    import wave
+
+    sample_rate = 16000
+    n_frames = int(sample_rate * duration_s)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        samples = [int(8000 * math.sin(2.0 * math.pi * freq_hz * i / sample_rate)) for i in range(n_frames)]
+        wf.writeframes(struct.pack(f"<{n_frames}h", *samples))
+    return buf.getvalue()
+
+
+def test_store_false_and_guest_never_persist_audio_text_or_backup(tmp_path: Path, monkeypatch):
+    """Real FastAPI server test: explicit store=false (form/query/header) and guest requests leave zero trace."""
+    import importlib
+    import sys
+
+    data_dir = tmp_path / "personal-input"
+    backup_target = tmp_path / "backup-target"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("PERSONAL_INPUT_DIR", str(data_dir))
+    monkeypatch.setenv("SETTINGS_PATH", str(data_dir / "settings.json"))
+    monkeypatch.setenv("ADAPTIVE_LEXICON", "0")
+    monkeypatch.setenv("ASR_PREWARM_ON_START", "0")
+    monkeypatch.setenv("POLISH_API_KEY", "")
+
+    # Load an isolated server module instance pointed at tmp_path
+    sys.modules.pop("server", None)
+    srv = importlib.import_module("server")
+    try:
+        # Enable full backup + incoming audio archiving on this isolated server
+        srv.full_backup_manager.update_config(
+            {
+                "enabled": True,
+                "target_type": "local",
+                "local_dir": str(backup_target),
+                "device_id": "test-ephemeral",
+                "archive_incoming_audio": True,
+                "app_data_dir": str(tmp_path / "nonexistent-app"),
+            }
+        )
+        # Stub only the ASR inference step (no MLX/cloud network in CI) with a deterministic sentinel transcript
+        sentinel = "PRIVATE_MEDICAL_EPHEMERAL_SENTINEL_7741"
+        monkeypatch.setattr(
+            srv.asr_mgr,
+            "transcribe_wav",
+            lambda wav_path, language=None, timestamps=True, backend=None: {
+                "text": sentinel,
+                "lang_used": "zh",
+                "audio_ms": 600,
+                "asr_ms": 12.0,
+                "words": [],
+                "model": "test-asr",
+            },
+        )
+
+        # Wrap app with test middleware that sets auth_role from X-Test-Role header (owner by default)
+        wrapper = FastAPI()
+
+        @wrapper.middleware("http")
+        async def inject_role(request: Request, call_next):
+            request.state.auth_role = request.headers.get("x-test-role", "owner")
+            return await call_next(request)
+
+        wrapper.mount("/", srv.app)
+        client = TestClient(wrapper)
+        wav_bytes = _make_synthetic_wav_bytes()
+
+        # 1) Owner + store=false via form field, query param, and X-Store header -> ZERO trace
+        for label, url, data_fields, headers in (
+            ("form", "/v1/audio/transcriptions", {"store": "false", "polish": "false"}, {}),
+            ("query", "/v1/audio/transcriptions?store=false", {"polish": "false"}, {}),
+            ("header", "/v1/audio/transcriptions", {"polish": "false"}, {"X-Store": "false"}),
+            ("capture_form", "/v1/intent/capture", {"store": "false", "polish": "false"}, {}),
+        ):
+            resp = client.post(
+                url,
+                files={"file": (f"{label}.wav", wav_bytes, "audio/wav")},
+                data=data_fields,
+                headers=headers,
+            )
+            assert resp.status_code == 200, (label, resp.text)
+            body = resp.json()
+            assert body["stored"] is False, label
+            assert sentinel in (body.get("text") or body.get("polished_text") or "")
+
+        # 2) Guest request (even with store=true explicitly passed!) -> ZERO audio/text/backup trace
+        g_resp = client.post(
+            "/v1/audio/transcriptions",
+            files={"file": ("guest.wav", wav_bytes, "audio/wav")},
+            data={"store": "true", "polish": "false"},
+            headers={"x-test-role": "guest"},
+        )
+        assert g_resp.status_code == 200
+        assert g_resp.json()["stored"] is False
+
+        # Verify ZERO audio archived, ZERO DB rows, ZERO session JSONL, ZERO murmurs, ZERO recent cache
+        assert not (data_dir / "recordings").exists()
+        assert list((data_dir / "sessions").glob("*.jsonl")) == []
+        with sqlite3.connect(str(srv.DB_PATH)) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM personal_utterances").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM murmurs").fetchone()[0] == 0
+        assert not srv._RECENT_CACHE
+
+        # Run full backup and verify ZERO audio or sentinel text ever reaches backup target
+        bk_res = srv.full_backup_manager.run_backup(force_snapshot=True)
+        assert bk_res["ok"] is True
+        assert bk_res["audio"]["total_tracked"] == 0
+        for f in (backup_target / "test-ephemeral").rglob("*"):
+            if f.is_file():
+                assert sentinel.encode("utf-8") not in f.read_bytes()
+
+        # 3) Control check: normal owner request (default store=true) DOES store & archive audio
+        ok_resp = client.post(
+            "/v1/audio/transcriptions",
+            files={"file": ("normal.wav", wav_bytes, "audio/wav")},
+            data={"polish": "false"},
+        )
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["stored"] is True
+        archived_files = list((data_dir / "recordings").rglob("*.wav"))
+        assert len(archived_files) == 1
+        bk_res2 = srv.full_backup_manager.run_backup()
+        assert bk_res2["ok"] is True
+        assert bk_res2["audio"]["total_tracked"] == 1
+    finally:
+        srv.full_backup_manager.stop()
+        sys.modules.pop("server", None)
+
+

@@ -46,7 +46,7 @@ The app streams each recording to `/v1/live`. At every 0.3 s pause the server re
 
 With `SPECULATIVE_POLISH=1`, that pause also starts the cleanup. The result is used only if you said nothing more and the text, cleanup level, punctuation style, dictionary hints and context are unchanged. **Text of a recording you cancel may then already have been sent to the cleanup provider.** Unused results are not stored and nothing is learned from them. After an HTTP 429 there are no early requests for 10 minutes. `/health` shows how many were used and what the others cost.
 
-To check the server without leaving a trace in your history, send `store=false`.
+To check the server or transcribe sensitive audio without leaving any trace (no audio archived, no history/murmur/usage/cache written, nothing enters backup), pass `store=false` as a form field (`-F store=false`), query parameter (`?store=false`), or header (`X-Store: false`). Guest requests never store audio or owner records either.
 
 ## Personal words
 
